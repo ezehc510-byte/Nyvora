@@ -1,0 +1,21 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "TEAMID.app.nyvora.mobile",
+        "paths": [
+          "/invite/*",
+          "/ref/*",
+          "/cards/*",
+          "/wallet/*"
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "TEAMID.app.nyvora.mobile"
+    ]
+  }
+}

@@ -1,0 +1,870 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public-safe user profile and authorization tier.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarEmoji": { "type": "string", "maxLength": 16 },
+        "role": { "type": "string", "enum": ["player", "worker", "support", "moderator", "payments_assistant", "game_manager", "content_manager", "admin", "owner"] },
+        "permissions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII and regional preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "currencyCode": { "type": "string", "maxLength": 8 },
+        "pushEnabled": { "type": "boolean" },
+        "ageVerified": { "type": "boolean" },
+        "activeProfileId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "updatedAt"]
+    },
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Multi-profile player sub-account scoped to a parent user.",
+      "type": "object",
+      "properties": {
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarEmoji": { "type": "string", "maxLength": 16 },
+        "isPrimary": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "currencyCode": { "type": "string", "maxLength": 8 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["profileId", "userId", "displayName", "isPrimary", "isActive", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Authoritative admin/staff UID registry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["worker", "support", "moderator", "payments_assistant", "game_manager", "content_manager", "admin", "owner"] },
+        "email": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "createdAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Staff and worker role, terms, salary, and compliance state managed by owner.",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 80 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["worker", "support", "moderator", "payments_assistant", "game_manager", "content_manager", "admin"] },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended", "disabled"] },
+        "suspendedReason": { "type": "string", "maxLength": 500 },
+        "jobDescription": { "type": "string", "maxLength": 2000 },
+        "workDuties": { "type": "array" },
+        "workSchedule": { "type": "string", "maxLength": 200 },
+        "teamConditions": { "type": "string", "maxLength": 4000 },
+        "requireTermsApproval": { "type": "boolean" },
+        "conditionsAccepted": { "type": "boolean" },
+        "conditionsAcceptedAt": { "type": "string", "format": "date-time" },
+        "mustChangePassword": { "type": "boolean" },
+        "salaryNgn": { "type": "number" },
+        "salaryCurrency": { "type": "string", "maxLength": 8 },
+        "paydayRule": { "type": "string", "maxLength": 80 },
+        "firstMonthRule": { "type": "string", "enum": ["prorate", "next_cycle"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "email", "username", "role", "permissions", "status", "createdAt", "updatedAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Canonical NGN wallet balance document.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "balanceNgn": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "balanceNgn", "currency", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable financial transaction record.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entryType": { "type": "string", "maxLength": 48 },
+        "amountNgn": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "description": { "type": "string", "maxLength": 300 },
+        "cardId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "userId", "entryType", "amountNgn", "currency", "createdAt"]
+    },
+    "GameCard": {
+      "title": "GameCard",
+      "description": "Active Nyvora game card with automatic prize math.",
+      "type": "object",
+      "properties": {
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cardNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "cardType": { "type": "string", "maxLength": 32 },
+        "gameType": { "type": "string", "maxLength": 64 },
+        "showcaseStyle": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "entryPriceNgn": { "type": "number" },
+        "prizePoolNgn": { "type": "number" },
+        "totalSlots": { "type": "number" },
+        "purchasedCount": { "type": "number" },
+        "winnersCount": { "type": "number" },
+        "prizeType": { "type": "string", "maxLength": 32 },
+        "prizeTitle": { "type": "string", "maxLength": 160 },
+        "prizeImageUrl": { "type": "string", "maxLength": 1000 },
+        "prizeAmountsNgn": { "type": "array" },
+        "prizeImages": { "type": "array" },
+        "prizeSpec": { "type": "object" },
+        "drawRules": { "type": "object" },
+        "reservationTimeoutSec": { "type": "number" },
+        "autoRenew": { "type": "boolean" },
+        "payoutMode": { "type": "string", "enum": ["fixed_payout", "commission_percent"] },
+        "commissionBps": { "type": "number" },
+        "ownerBps": { "type": "number" },
+        "adRevenueBps": { "type": "number" },
+        "totalCollectedNgn": { "type": "number" },
+        "winnerPayoutNgn": { "type": "number" },
+        "platformShareNgn": { "type": "number" },
+        "ownerShareNgn": { "type": "number" },
+        "megaFirstPrizeNgn": { "type": "number" },
+        "megaSecondPrizeNgn": { "type": "number" },
+        "lastWinningNumbers": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "open", "active_round", "settled", "opening", "paused", "archived"] },
+        "roundNumber": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public", "private", "compliance_limited"] },
+        "allowedCountries": { "type": "array" },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cardId", "title", "entryPriceNgn", "totalSlots", "purchasedCount", "status", "roundNumber", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CardSlot": {
+      "title": "CardSlot",
+      "description": "Purchased or reserved slot number inside a game card.",
+      "type": "object",
+      "properties": {
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotNumber": { "type": "number" },
+        "symbol": { "type": "string", "maxLength": 16 },
+        "ownerUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUsername": { "type": "string", "maxLength": 80 },
+        "roundNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["taken", "reserved"] },
+        "purchasedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cardId", "slotNumber", "ownerUserId", "status", "purchasedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Chatroom message scoped to a card round.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "avatarEmoji": { "type": "string", "maxLength": 16 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "cardId", "userId", "username", "body", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Real-time platform announcement.",
+      "type": "object",
+      "properties": {
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "audience": { "type": "string", "enum": ["all", "players", "verified_players", "staff"] },
+        "priority": { "type": "string", "enum": ["normal", "important", "urgent"] },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "published", "archived"] },
+        "pinned": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["announcementId", "title", "body", "audience", "priority", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AnnouncementRead": {
+      "title": "AnnouncementRead",
+      "description": "Per-user announcement read marker.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "announcementId", "readAt"]
+    },
+    "DailyPost": {
+      "title": "DailyPost",
+      "description": "Daily Nyvora update or promo post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "postType": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["published", "draft", "archived"] },
+        "authorUserId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "title", "content", "postType", "status", "authorUserId", "createdAt", "updatedAt"]
+    },
+    "WinnerRecord": {
+      "title": "WinnerRecord",
+      "description": "Public draw winner history record.",
+      "type": "object",
+      "properties": {
+        "winnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cardTitle": { "type": "string", "maxLength": 160 },
+        "roundNumber": { "type": "number" },
+        "winningNumber": { "type": "number" },
+        "winningSymbol": { "type": "string", "maxLength": 16 },
+        "winnerUserId": { "type": "string", "maxLength": 128 },
+        "winnerUsername": { "type": "string", "maxLength": 80 },
+        "prizeTitle": { "type": "string", "maxLength": 160 },
+        "prizeType": { "type": "string", "maxLength": 32 },
+        "prizeAmountNgn": { "type": "number" },
+        "rank": { "type": "number" },
+        "vehicleModel": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["winnerId", "cardId", "roundNumber", "winningNumber", "winnerUserId", "winnerUsername", "prizeAmountNgn", "createdAt"]
+    },
+    "WinnerPayoutChoice": {
+      "title": "WinnerPayoutChoice",
+      "description": "Winner money vs physical item choice and fulfillment tracking.",
+      "type": "object",
+      "properties": {
+        "choiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cardId": { "type": "string", "maxLength": 128 },
+        "prizeTitle": { "type": "string", "maxLength": 160 },
+        "prizeType": { "type": "string", "maxLength": 32 },
+        "prizeValueNgn": { "type": "number" },
+        "choice": { "type": "string", "enum": ["money", "item"] },
+        "status": { "type": "string", "enum": ["pending_confirmation", "money_payout_requested", "appointment_needed", "scheduled", "delivered", "completed", "money_credited"] },
+        "appointmentDate": { "type": "string", "maxLength": 80 },
+        "deliveryNotes": { "type": "string", "maxLength": 500 },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "contactDetails": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["choiceId", "userId", "prizeTitle", "prizeType", "prizeValueNgn", "status", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "In-app notification for a user.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "maxLength": 64 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "userId", "title", "body", "type", "isRead", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User support ticket.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["open", "answered", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "userId", "subject", "status", "createdAt", "updatedAt"]
+    },
+    "SupportTicketMessage": {
+      "title": "SupportTicketMessage",
+      "description": "Reply inside a support ticket.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderRole": { "type": "string", "maxLength": 32 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "attachmentUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "ticketId", "senderUserId", "body", "createdAt"]
+    },
+    "HelpCentreChat": {
+      "title": "HelpCentreChat",
+      "description": "Persistent Help Centre AI conversation per user.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "messages": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "userId", "messages", "updatedAt"]
+    },
+    "PrizeLibraryItem": {
+      "title": "PrizeLibraryItem",
+      "description": "Reusable prize catalog item with uploaded image URL.",
+      "type": "object",
+      "properties": {
+        "prizeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "prizeName": { "type": "string", "maxLength": 160 },
+        "prizeCategory": { "type": "string", "maxLength": 64 },
+        "prizeType": { "type": "string", "maxLength": 32 },
+        "estimatedValueNgn": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "imageSource": { "type": "string", "maxLength": 32 },
+        "images": { "type": "array" },
+        "carAttrs": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["prizeId", "prizeName", "prizeType", "estimatedValueNgn", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global platform configuration and defaults.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "maxLength": 64 },
+        "canonicalBaseCurrency": { "type": "string", "maxLength": 8 },
+        "commissionBps": { "type": "number" },
+        "reservationTimeoutSec": { "type": "number" },
+        "maxReservationsPerUser": { "type": "number" },
+        "defaultKycThresholdNgn": { "type": "number" },
+        "megaFirstPrizeNgn": { "type": "number" },
+        "megaSecondPrizeNgn": { "type": "number" },
+        "lexusVariant": { "type": "string", "maxLength": 160 },
+        "lexusCondition": { "type": "string", "maxLength": 300 },
+        "lexusMileage": { "type": "string", "maxLength": 120 },
+        "lexusInspection": { "type": "string", "maxLength": 300 },
+        "lexusVin": { "type": "string", "maxLength": 64 },
+        "lexusMarketValueNgn": { "type": "number" },
+        "countryRules": { "type": "object" },
+        "adOwnerShareBps": { "type": "number" },
+        "adPlatformShareBps": { "type": "number" },
+        "adPlacementRules": { "type": "string", "maxLength": 1000 },
+        "estimatedCpmNgn": { "type": "number" },
+        "estimatedCpcNgn": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "commissionBps", "updatedAt"]
+    },
+    "GameTypeSpec": {
+      "title": "GameTypeSpec",
+      "description": "Extensible Nyvora game type definitions.",
+      "type": "object",
+      "properties": {
+        "typeKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "minSlots": { "type": "number" },
+        "maxSlots": { "type": "number" },
+        "supportsMultiWinner": { "type": "boolean" },
+        "supportsVehiclePrize": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["typeKey", "name", "minSlots", "maxSlots", "supportsMultiWinner", "supportsVehiclePrize", "enabled", "createdAt"]
+    },
+    "AdItem": {
+      "title": "AdItem",
+      "description": "Sponsored promotional banner with revenue tracking.",
+      "type": "object",
+      "properties": {
+        "adId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "mediaType": { "type": "string", "maxLength": 24 },
+        "networkType": { "type": "string", "maxLength": 32 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "targetUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "impressions": { "type": "number" },
+        "clicks": { "type": "number" },
+        "revenueNgn": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adId", "title", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative and operational audit log.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 64 },
+        "actorUserId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "eventType", "actorUserId", "createdAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Direct user-to-user or owner message.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUserId": { "type": "string", "maxLength": 128 },
+        "senderUsername": { "type": "string", "maxLength": 80 },
+        "recipientUserId": { "type": "string", "maxLength": 128 },
+        "recipientUsername": { "type": "string", "maxLength": 80 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "senderUserId", "recipientUserId", "body", "isRead", "createdAt"]
+    },
+    "OwnerWithdrawal": {
+      "title": "OwnerWithdrawal",
+      "description": "Owner platform earnings withdrawal request.",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amountNgn": { "type": "number" },
+        "destination": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "completed", "rejected"] },
+        "requestedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["withdrawalId", "amountNgn", "destination", "status", "requestedBy", "createdAt"]
+    },
+    "CardPurchase": {
+      "title": "CardPurchase",
+      "description": "Purchased card and number receipts for users and owner.",
+      "type": "object",
+      "properties": {
+        "purchaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cardTitle": { "type": "string", "maxLength": 160 },
+        "cardImageUrl": { "type": "string", "maxLength": 1000 },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "roundNumber": { "type": "number" },
+        "slotNumbers": { "type": "array" },
+        "amountPaidNgn": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["settled", "pending", "failed"] },
+        "cardStatus": { "type": "string", "enum": ["active", "open", "active_round", "settled", "archived"] },
+        "winningStatus": { "type": "string", "enum": ["won", "lost", "pending_draw"] },
+        "winningNumber": { "type": "number" },
+        "paymentRef": { "type": "string", "maxLength": 128 },
+        "purchasedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["purchaseId", "userId", "cardId", "cardTitle", "slotNumbers", "amountPaidNgn", "paymentStatus", "cardStatus", "purchasedAt", "updatedAt"]
+    },
+    "StaffInvitation": {
+      "title": "StaffInvitation",
+      "description": "Private owner invitations for staff and workers (hashed token/password only, never plaintext).",
+      "type": "object",
+      "properties": {
+        "invitationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "maxLength": 40 },
+        "permissions": { "type": "array" },
+        "teamConditions": { "type": "string", "maxLength": 4000 },
+        "jobDescription": { "type": "string", "maxLength": 2000 },
+        "responsibilities": { "type": "string", "maxLength": 2000 },
+        "workDuties": { "type": "array" },
+        "workSchedule": { "type": "string", "maxLength": 200 },
+        "salaryNgn": { "type": "number" },
+        "salaryCurrency": { "type": "string", "maxLength": 8 },
+        "paydayRule": { "type": "string", "maxLength": 80 },
+        "firstMonthRule": { "type": "string", "enum": ["prorate", "next_cycle"] },
+        "initialStatus": { "type": "string", "enum": ["active", "pending"] },
+        "requireTermsApproval": { "type": "boolean" },
+        "credentialMode": { "type": "string", "enum": ["temp_password", "setup_link"] },
+        "hasTempPassword": { "type": "boolean" },
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "tempPasswordHash": { "type": "string", "maxLength": 128 },
+        "linkedStaffId": { "type": "string", "maxLength": 128 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "approved", "rejected", "expired", "revoked"] },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "acceptedChecks": { "type": "array" },
+        "acceptedUserAgent": { "type": "string", "maxLength": 300 },
+        "acceptedDeviceHint": { "type": "string", "maxLength": 200 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invitationId", "email", "name", "role", "permissions", "teamConditions", "status", "expiresAt", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "StaffLoginRequest": {
+      "title": "StaffLoginRequest",
+      "description": "Worker login access requests awaiting owner approval.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 40 },
+        "permissions": { "type": "array" },
+        "deviceInfo": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["requestId", "userId", "email", "role", "status", "requestedAt"]
+    },
+    "StaffTask": {
+      "title": "StaffTask",
+      "description": "Owner-assigned work duties and task lifecycle tracking.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedToUserId": { "type": "string", "maxLength": 128 },
+        "assignedToEmail": { "type": "string", "maxLength": 200 },
+        "assignedToName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "reviewed"] },
+        "deadline": { "type": "string", "maxLength": 80 },
+        "completedNotes": { "type": "string", "maxLength": 2000 },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "assignedToEmail", "title", "priority", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StaffVerification": {
+      "title": "StaffVerification",
+      "description": "Private worker identity verification documents and owner review state.",
+      "type": "object",
+      "properties": {
+        "verificationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "country": { "type": "string", "maxLength": 80 },
+        "dateOfBirth": { "type": "string", "maxLength": 32 },
+        "profilePhotoUrl": { "type": "string", "maxLength": 180000 },
+        "govIdPhotoUrl": { "type": "string", "maxLength": 180000 },
+        "selfiePhotoUrl": { "type": "string", "maxLength": 180000 },
+        "status": { "type": "string", "enum": ["verification_pending", "needs_review", "verified", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["verificationId", "userId", "email", "legalName", "country", "dateOfBirth", "status", "submittedAt", "updatedAt"]
+    },
+    "StaffPayoutAccount": {
+      "title": "StaffPayoutAccount",
+      "description": "Private worker bank/payout account requiring owner approval.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "accountName": { "type": "string", "maxLength": 160 },
+        "accountNumber": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "maxLength": 12 },
+        "paymentMethodType": { "type": "string", "enum": ["bank_transfer", "mobile_money", "wire", "crypto"] },
+        "status": { "type": "string", "enum": ["pending_review", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "userId", "email", "bankName", "accountName", "accountNumber", "country", "currency", "paymentMethodType", "status", "createdAt", "updatedAt"]
+    },
+    "StaffPayrollRecord": {
+      "title": "StaffPayrollRecord",
+      "description": "Monthly salary cycle and explicit owner approval record.",
+      "type": "object",
+      "properties": {
+        "payrollId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 120 },
+        "staffEmail": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 40 },
+        "cycleMonth": { "type": "string", "maxLength": 16 },
+        "baseSalaryNgn": { "type": "number" },
+        "computedAmountNgn": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 12 },
+        "firstMonthRule": { "type": "string", "enum": ["prorate", "next_cycle"] },
+        "proratedDays": { "type": "number" },
+        "totalCycleDays": { "type": "number" },
+        "eligibleForPayout": { "type": "boolean" },
+        "eligibilityReason": { "type": "string", "maxLength": 300 },
+        "payoutSnapshot": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "paid", "held", "ineligible"] },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "paymentReference": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payrollId", "staffId", "userId", "staffEmail", "cycleMonth", "baseSalaryNgn", "computedAmountNgn", "eligibleForPayout", "status", "createdAt", "updatedAt"]
+    },
+    "StaffPresence": {
+      "title": "StaffPresence",
+      "description": "Real-time worker online/offline status and last active page/task.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 80 },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "currentTaskOrPage": { "type": "string", "maxLength": 160 },
+        "deviceHint": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["userId", "email", "isOnline", "lastSeenAt"]
+    },
+    "StaffActivity": {
+      "title": "StaffActivity",
+      "description": "Worker login and task activity timeline.",
+      "type": "object",
+      "properties": {
+        "activityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "pageOrTask": { "type": "string", "maxLength": 160 },
+        "deviceHint": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activityId", "userId", "email", "action", "summary", "createdAt"]
+    },
+    "StaffWarning": {
+      "title": "StaffWarning",
+      "description": "Owner-issued disciplinary notice or warning for a staff member.",
+      "type": "object",
+      "properties": {
+        "warningId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["notice", "warning", "final_warning"] },
+        "reason": { "type": "string", "maxLength": 500 },
+        "issuedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["warningId", "userId", "email", "severity", "reason", "issuedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public-safe user identity and server-controlled role."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII (email, phone, preferences) strictly isolated to user or admin."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Player sub-profiles scoped to parent user."
+    },
+    "/users/{userId}/announcement_reads/{announcementId}": {
+      "schema": { "$ref": "#/entities/AnnouncementRead" },
+      "description": "Per-user announcement read tracking."
+    },
+    "/users/{userId}/help_centre_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/HelpCentreChat" },
+      "description": "Per-user persistent Help Centre AI chat messages."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Authoritative admin UID lookup."
+    },
+    "/staff_members/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff and worker permissions, conditions, and salary directory."
+    },
+    "/staff_invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/StaffInvitation" },
+      "description": "Private owner invitations for staff."
+    },
+    "/staff_login_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/StaffLoginRequest" },
+      "description": "Worker login requests awaiting owner approval."
+    },
+    "/staff_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StaffTask" },
+      "description": "Work duties and tasks assigned to staff."
+    },
+    "/staff_verifications/{userId}": {
+      "schema": { "$ref": "#/entities/StaffVerification" },
+      "description": "Private worker KYC identity verification documents."
+    },
+    "/staff_payout_accounts/{userId}": {
+      "schema": { "$ref": "#/entities/StaffPayoutAccount" },
+      "description": "Private worker payout account details awaiting owner approval."
+    },
+    "/staff_payroll/{payrollId}": {
+      "schema": { "$ref": "#/entities/StaffPayrollRecord" },
+      "description": "Monthly salary payroll cycles and explicit owner approvals."
+    },
+    "/staff_presence/{userId}": {
+      "schema": { "$ref": "#/entities/StaffPresence" },
+      "description": "Worker live online/offline presence heartbeats."
+    },
+    "/staff_activity/{activityId}": {
+      "schema": { "$ref": "#/entities/StaffActivity" },
+      "description": "Worker login and operational activity logs."
+    },
+    "/staff_warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/StaffWarning" },
+      "description": "Owner-issued worker warnings and disciplinary records."
+    },
+    "/card_purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/CardPurchase" },
+      "description": "Purchased card and number receipts."
+    },
+    "/wallets/{userId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "User canonical NGN wallet."
+    },
+    "/ledger_entries/{txId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Immutable wallet and payout transaction ledger."
+    },
+    "/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/GameCard" },
+      "description": "Game cards with automatic prize, owner, and platform share calculations."
+    },
+    "/cards/{cardId}/slots/{slotId}": {
+      "schema": { "$ref": "#/entities/CardSlot" },
+      "description": "Purchased/reserved numbers inside a card."
+    },
+    "/cards/{cardId}/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Card chatroom messages."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Real-time announcements."
+    },
+    "/daily_posts/{postId}": {
+      "schema": { "$ref": "#/entities/DailyPost" },
+      "description": "Daily platform updates."
+    },
+    "/winners/{winnerId}": {
+      "schema": { "$ref": "#/entities/WinnerRecord" },
+      "description": "Public draw winners."
+    },
+    "/winner_payout_choices/{choiceId}": {
+      "schema": { "$ref": "#/entities/WinnerPayoutChoice" },
+      "description": "Winner choice (money or physical item) and appointment fulfillment state."
+    },
+    "/user_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "In-app user notifications."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "User support tickets."
+    },
+    "/support_tickets/{ticketId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportTicketMessage" },
+      "description": "Support ticket message thread."
+    },
+    "/prize_library/{prizeId}": {
+      "schema": { "$ref": "#/entities/PrizeLibraryItem" },
+      "description": "Saved prizes and uploaded asset URLs."
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Global platform configuration."
+    },
+    "/game_types/{typeKey}": {
+      "schema": { "$ref": "#/entities/GameTypeSpec" },
+      "description": "Registered Nyvora game types."
+    },
+    "/ads/{adId}": {
+      "schema": { "$ref": "#/entities/AdItem" },
+      "description": "Promotional banners."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin audit log."
+    },
+    "/ai_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Nyvora AI activity log."
+    },
+    "/direct_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Direct messages between users."
+    },
+    "/owner_withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/OwnerWithdrawal" },
+      "description": "Owner platform withdrawal records."
+    }
+  }
+}

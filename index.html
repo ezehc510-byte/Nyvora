@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Nyvora — Mobile Card Arena &amp; Flutter Studio</title>
+    <meta name="description" content="Cross-platform Flutter mobile card game &amp; real-time chatroom platform powered by FD53 backend architecture." />
+    <meta property="og:title" content="Nyvora — Mobile Card Arena &amp; Flutter Studio" />
+    <meta property="og:description" content="Cross-platform Flutter mobile card game &amp; real-time chatroom platform powered by FD53 backend architecture." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/icons/icon-512x512.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#090B10" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48x48.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      @keyframes nyvoraBootSpin { to { transform: rotate(360deg); } }
+      @keyframes nyvoraBootFade { from { opacity: 0; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }
+    </style>
+  </head>
+  <body class="bg-[#090B10] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#090B10;color:#F8FAFC;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;padding:24px;text-align:center;">
+        <div style="width:112px;height:112px;display:flex;align-items:center;justify-content:center;margin-bottom:16px;animation:nyvoraBootFade 500ms ease-out forwards;">
+          <img src="/assets/aistudio/file_00000000f35081f49c24e8f30329f63d_bd38492f.png" alt="NyvoraFD53" style="width:100%;height:100%;object-fit:contain;" />
+        </div>
+        <div style="font-size:28px;font-weight:800;letter-spacing:-0.02em;line-height:1;">
+          <span style="color:#FFFFFF;">Nyvora</span><span style="color:#FBBF24;">FD53</span>
+        </div>
+        <div style="width:24px;height:24px;border-radius:9999px;border:2px solid rgba(245,158,11,0.3);border-top-color:#FBBF24;margin-top:24px;animation:nyvoraBootSpin 0.8s linear infinite;"></div>
+        <div style="font-size:12px;color:#CBD5E1;margin-top:12px;">Starting secure services...</div>
+      </div>
+    </div>
+    <noscript>
+      <div style="padding:24px;color:#FCA5A5;background:#090B10;font-family:sans-serif;text-align:center;">
+        JavaScript is required to run NyvoraFD53.
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

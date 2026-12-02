@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.nyvora.mobile",
+      "sha256_cert_fingerprints": [
+        "14:6D:E9:7D:0F:52:AB:E6:36:1F:B7:33:6F:0A:7D:6F:93:B7:33:6F:0A:7D:6F:93:B7:33:6F:0A:7D:6F:93:B7"
+      ]
+    }
+  }
+]

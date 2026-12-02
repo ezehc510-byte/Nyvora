@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules
+dist
+data
+uploads
+.git
+.aistudio
+flutter_app
+*.log
+*.db
+*.db-shm
+*.db-wal
+firebase-debug.log
