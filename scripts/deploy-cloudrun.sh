@@ -30,7 +30,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --max-instances 1 \
   --memory 1Gi \
   --cpu 1 \
-  --set-env-vars "NODE_ENV=production,APP_URL=https://nyvora.com.ng,PUBLIC_WEBHOOK_BASE_URL=https://nyvora.com.ng,PUBLIC_WEBHOOK_VERIFIED=true,PAYMENT_BACKEND_PROVIDER=aistudio,PAYMENT_SQLITE_PATH=/app/data/nyvora-payments.db,BACKEND_MODE=firebase,VITE_BACKEND_MODE=firebase"
+  --set-env-vars "NODE_ENV=production,APP_URL=https://nyvora.com.ng,PUBLIC_WEBHOOK_BASE_URL=https://nyvora.com.ng,PUBLIC_WEBHOOK_VERIFIED=true,PAYMENT_BACKEND_PROVIDER=aistudio,PAYMENT_SQLITE_PATH=/app/data/nyvora-payments.db,BACKEND_MODE=fd53,VITE_BACKEND_MODE=fd53,FD53_BASE_URL=https://fd53cloud-app.fly.dev/v1"
 
 SERVICE_URL="$(gcloud run services describe "$SERVICE_NAME" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')"
 echo ""
