@@ -73,7 +73,7 @@ export class Fd53PaymentProvider implements PaymentProvider {
       status: r.status ? String(r.status) : null,
       description: r.description ? String(r.description) : null,
       quoteid: r.quoteid ? String(r.quoteid) : null,
-      metadata: (r.metadata as Record<string, unknown> | undefined) || {},
+      metadata: (r.metadatajson as Record<string, unknown> | undefined) || {},
       createdat: String(r.createdat || ''),
     };
   }
@@ -111,7 +111,7 @@ export class Fd53PaymentProvider implements PaymentProvider {
       ...(entry.status ? { status: entry.status } : {}),
       ...(entry.description ? { description: entry.description } : {}),
       ...(entry.quoteid ? { quoteid: entry.quoteid } : {}),
-      ...(entry.metadata ? { metadata: entry.metadata } : {}),
+      ...(entry.metadata ? { metadatajson: entry.metadata } : {}),
       createdat,
     });
     invalidateFd53TableCache('ledger_entries');
