@@ -2,7 +2,7 @@ export type BackendMode = 'firebase' | 'fd53';
 
 const RAW_MODE = (
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BACKEND_MODE) ||
-  'firebase'
+  'fd53'
 )
   .toString()
   .trim()
