@@ -1,7 +1,7 @@
 import fs from 'fs';
 
 const SERVER = 'server.ts';
-const ANCHOR = "  });\n\n  // Prize Image Serving Endpoints (Public binary image proxy backed by memory/disk/FD53)";
+const ANCHOR = "  // Prize Image Serving Endpoints (Public binary image proxy backed by memory/disk/FD53)";
 const MARKER = "  // Password reset (FD53 Mail-backed). Proxies to the FD53 password reset";
 
 const NEW_CODE = "  console.log('NYVORA_PATCHED_MARKER_LOADED', process.cwd());\n" +
