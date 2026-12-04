@@ -1,0 +1,2 @@
+import 'dotenv/config';
+import express, { type Request, Response } from 'express';
