@@ -72,4 +72,3 @@ if (!src.includes(ANCHOR)) {
 src = src.replace(ANCHOR, NEW_CODE + ANCHOR);
 fs.writeFileSync(SERVER, src);
 console.log('Applied forgot-password route fix to server.ts.');
-EOF
