@@ -460,7 +460,7 @@ export async function attemptSessionRefresh(): Promise<string | null> {
 
   pendingRefreshPromise = (async () => {
     try {
-      const res = await fetch('/api/v1/auth/refresh', {
+      const res = await fetch('api/v1/auth/refresh', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -513,6 +513,19 @@ function getCacheTtlForPath(path: string): number {
   return 0;
 }
 
+/**
+ * Paths that must always be answered by the Nyvora server, even when the app is
+ * built in Firebase mode.
+ *
+ * Password reset is one of them: FD53 issues and validates the token and Nyvora
+ * sends the branded email, so a browser-side Firebase reset never runs.
+ */
+export function isServerAuthRecoveryPath(rawPath: string): boolean {
+  const withoutApiPrefix = rawPath.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
+  const pathname = withoutApiPrefix.split('?')[0];
+  return pathname === '/auth/forgot-password' || pathname === '/auth/reset-password';
+}
+
 export function isFd53PaymentPath(rawPath: string): boolean {
   const withoutApiPrefix = rawPath.replace(/^\/api\/v1(?=\/|$)/, '') || '/';
   const pathname = withoutApiPrefix.split('?')[0];
@@ -523,6 +536,7 @@ export function isFd53PaymentPath(rawPath: string): boolean {
     pathname === '/payments/providers' ||
     pathname === '/payments/deposits/initiate' ||
     pathname === '/payments/withdrawals/initiate' ||
+    pathname === '/bank/resolve-account' ||
     pathname.startsWith('/payments/intents/') ||
     pathname === '/owner/withdrawals' ||
     pathname === '/owner/withdrawals/request' ||
@@ -603,7 +617,7 @@ export async function apiRequest<T>(
 
   const runFetch = async (): Promise<T> => {
     const firebaseMode = isFirebaseBackend();
-    const useServerPaymentRail = isFd53PaymentPath(path);
+    const useServerPaymentRail = isFd53PaymentPath(path) || isServerAuthRecoveryPath(path);
 
     if (firebaseMode && !useServerPaymentRail) {
       try {
