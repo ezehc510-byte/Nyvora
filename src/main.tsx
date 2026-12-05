@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ResetPasswordPage } from './components/ResetPasswordPage.tsx';
 import './index.css';
 
 window.addEventListener('error', (event) => {
@@ -15,11 +16,16 @@ window.addEventListener('unhandledrejection', (event) => {
   console.error('[Nyvora Unhandled Rejection]', event.reason);
 });
 
+// `/reset-password?token=…` is the page every password reset email links to.
+// It renders standalone so it works whether or not a session already exists.
+const isResetPasswordRoute =
+  window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/reset-password';
+
 const rootEl = document.getElementById('root');
 if (rootEl) {
   createRoot(rootEl).render(
     <ErrorBoundary title="Nyvora encountered a startup error">
-      <App />
+      {isResetPasswordRoute ? <ResetPasswordPage /> : <App />}
     </ErrorBoundary>
   );
 }
