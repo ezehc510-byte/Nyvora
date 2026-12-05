@@ -28,6 +28,7 @@ ENV APP_URL=https://nyvora.com.ng
 ENV PUBLIC_WEBHOOK_BASE_URL=https://nyvora.com.ng
 ENV PUBLIC_WEBHOOK_VERIFIED=true
 ENV PAYMENT_BACKEND_PROVIDER=fd53
+ENV MAIL_FROM=Nyvora Support <no-reply@nyvora.com.ng>
 
 EXPOSE 8080
 
