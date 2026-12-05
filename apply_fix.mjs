@@ -70,6 +70,15 @@ const NEW_CODE = `  console.log('NYVORA_PATCHED_MARKER_LOADED', process.cwd());
         } else {
           console.error('[Nyvora Password Reset] email not delivered:', mail.error);
         }
+      } else {
+        // No token: the address has no account, or FD53 refused the request.
+        // Logged without the address so the trail stays useful but not personal.
+        console.warn(
+          '[Nyvora Password Reset] no token issued:',
+          'fd53Status=' + String(fd53.status),
+          'status=' + String(data.status || ''),
+          'delivery=' + String(data.delivery || '')
+        );
       }
 
       return res.json({
