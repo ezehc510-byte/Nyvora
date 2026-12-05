@@ -62,9 +62,14 @@ function escapeHtml(value: string): string {
  */
 export function getMailFromHeader(): string {
   const explicit = (process.env.MAIL_FROM || process.env.SMTP_FROM || '').trim();
+  // Replace any stale/cached sender (old "Nyvora <no-reply@nyvora.com.ng>")
+  // with the authenticated, branded Brevo sender.
+  if (explicit && /Nyvora\s*<no-reply@nyvora\.com\.ng>/i.test(explicit) && !/Nyvora Support/i.test(explicit)) {
+    return '"Nyvora Support" <no-reply@nyvora.com.ng>';
+  }
   if (explicit) return explicit;
-  const senderEmail = process.env.SMTP_USER || process.env.GMAIL_USER || 'nyvoraapp@gmail.com';
-  return `"Nyvora" <${senderEmail}>`;
+  // Authenticated Brevo sender domain (nyvora.com.ng) — branded sender.
+  return '"Nyvora Support" <no-reply@nyvora.com.ng>';
 }
 
 export interface PasswordResetEmailParams {
