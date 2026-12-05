@@ -60,7 +60,14 @@ const NEW_CODE = `  console.log('NYVORA_PATCHED_MARKER_LOADED', process.cwd());
         const base = (process.env.APP_URL || 'https://nyvora.com.ng').trim().replace(/\\/+$/, '');
         const resetLink = base + '/reset-password?token=' + encodeURIComponent(token);
         const mail = await sendPasswordResetEmail({ recipientEmail: email, resetLink });
-        if (!mail.ok) {
+        if (mail.ok) {
+          // Never log the link itself (it carries the token) — only the host.
+          console.log(
+            '[Nyvora Password Reset] email accepted:',
+            mail.messageId || 'no-message-id',
+            'linkHost=' + new URL(base).host
+          );
+        } else {
           console.error('[Nyvora Password Reset] email not delivered:', mail.error);
         }
       }
@@ -103,7 +110,9 @@ const NEW_CODE = `  console.log('NYVORA_PATCHED_MARKER_LOADED', process.cwd());
       }
       const fd53 = await callFd53('/auth/password/reset/confirm', {
         method: 'POST',
-        body: { token, newPassword: password },
+        // FD53's confirm endpoint reads the password field; newPassword is
+        // kept for callers that use the documented name.
+        body: { token, password, newPassword: password },
       });
       const data = (fd53.data || {}) as Record<string, unknown>;
       if (fd53.ok) {
