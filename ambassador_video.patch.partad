@@ -1,1 +1,450 @@
-PLACEHOLDER
+-                    'Deposits are temporarily unavailable until server-side payment credentials and verification are active.'}
++                  {paystackProvider?.subtitle ||
++                    'Deposits are temporarily unavailable until Paystack credentials and webhook verification are active.'}
+                 </p>
+               </div>
+             )}
+@@ -6993,7 +7368,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     rel="noopener noreferrer"
+                     className="block w-full text-center py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
+                   >
+-                    Open Live {pendingDepositIntent.provider === 'paystack' ? 'Paystack' : 'Afriex'} Checkout
++                    Open Live Paystack Checkout
+                   </a>
+                 )}
+                 <div className="grid grid-cols-2 gap-2">
+@@ -7082,9 +7457,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     </option>
+                   ))
+                 ) : (
+-                  <option value="afriex">
+-                    {afriexProvider?.name || 'Afriex Global Rail'} (Disabled)
+-                  </option>
++                  <option value="paystack">Paystack (Disabled)</option>
+                 )}
+               </select>
+             </div>
+@@ -7103,7 +7476,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 ? 'Deposits Disabled Pending Server Integration'
+                 : walletSubmitting
+                   ? 'Connecting...'
+-                  : `Proceed to Live ${activeDepositRail?.id === 'paystack' ? 'Paystack' : 'Afriex'} Deposit`}
++                  : 'Proceed to Paystack Deposit'}
+             </button>
+           </form>
+           );
+@@ -7111,10 +7484,12 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+         {/* 11. WITHDRAW */}
+         {activeScreen === 'withdraw' && (() => {
+-          const afriexProvider = (platformConfig?.paymentProviders || []).find((p) => p.id === 'afriex');
+-          const withdrawalsEnabled = Boolean(
++          const paystackProvider = (platformConfig?.paymentProviders || []).find((p) => p.id === 'paystack');
++          const withdrawalsBlocked = Boolean(withdrawBlockedMessage);
++          const providerWithdrawalsEnabled = Boolean(
+             (platformConfig?.paymentProviders || []).some((p) => p.supportsWithdrawals && p.configured)
+           );
++          const withdrawalsEnabled = providerWithdrawalsEnabled && !withdrawalsBlocked;
+           return (
+           <form onSubmit={handleWithdraw} className="space-y-4 pt-2">
+             <div className="flex items-center gap-2">
+@@ -7128,12 +7503,19 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               <h2 className="text-lg font-extrabold">Withdraw ({activeCurrencyCode})</h2>
+             </div>
+ 
+-            {!withdrawalsEnabled && (
++            {withdrawalsBlocked && (
++              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
++                <p className="font-bold">Withdrawals temporarily unavailable</p>
++                <p>{withdrawBlockedMessage || PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE}</p>
++              </div>
++            )}
++
++            {!withdrawalsEnabled && !withdrawalsBlocked && (
+               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
+                 <p className="font-bold">Real-Money Withdrawals Temporarily Disabled</p>
+                 <p>
+-                  {afriexProvider?.subtitle ||
+-                    'Withdrawals are disabled until trusted server-side Cloud Functions and signed Afriex payout rails are deployed.'}
++                  {paystackProvider?.subtitle ||
++                    'Withdrawals are disabled until Paystack Transfers, keys and signed webhook verification are active.'}
+                 </p>
+               </div>
+             )}
+@@ -7177,11 +7559,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     }
+                     className="min-h-[42px] rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
+                   >
+-                    {intentConfirming
+-                      ? 'Checking...'
+-                      : pendingWithdrawIntent.provider === 'afriex'
+-                        ? 'Verify Afriex Status'
+-                        : 'Confirm Payout'}
++                    {intentConfirming ? 'Checking...' : 'Verify Paystack Transfer'}
+                   </button>
+                   <button
+                     type="button"
+@@ -7203,28 +7581,27 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Payout provider
++                Bank
+               </label>
+-              <select
+-                value={withdrawMethod}
+-                disabled={!withdrawalsEnabled}
+-                onChange={(e) => {
+-                  setWithdrawMethod(e.target.value);
++              <PaystackBankSelect
++                banks={withdrawBanks}
++                value={withdrawBank}
++                onChange={(bank) => {
++                  setWithdrawBank(bank);
++                  setWithdrawAccountNumber('');
++                  setWithdrawAccountName('');
++                  setAccountResolveState('idle');
++                  setAccountResolveError(null);
+                   setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
+                 }}
+-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm disabled:opacity-50"
+-              >
+-                {(platformConfig?.paymentProviders || [])
+-                  .filter((p) => p.supportsWithdrawals)
+-                  .map((p) => (
+-                    <option key={p.id} value={p.id}>
+-                      {p.name}
+-                    </option>
+-                  ))}
+-                {!withdrawalsEnabled && (
+-                  <option value="afriex">Afriex Global Rail (Disabled)</option>
+-                )}
+-              </select>
++                disabled={!withdrawalsEnabled}
++                loading={withdrawBanksLoading}
++                error={withdrawBanksError}
++                onRetry={() => setWithdrawBanksRefreshTick((tick) => tick + 1)}
++              />
++              <p className="text-[10px] text-slate-500 mt-1">
++                Nigerian banks supported by Paystack
++              </p>
+             </div>
+ 
+             <div>
+@@ -7249,29 +7626,76 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Payout destination (Bank / Mobile Money / IBAN)
++                Account number
+               </label>
+               <input
++                type="text"
++                inputMode="numeric"
++                autoComplete="off"
+                 required
+-                minLength={4}
+-                disabled={!withdrawalsEnabled}
+-                value={withdrawDest}
+-                onChange={(e) => setWithdrawDest(e.target.value)}
+-                placeholder="GTBank 0123456789 / Mobile Money"
+-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm disabled:opacity-50"
++                minLength={10}
++                maxLength={10}
++                disabled={!withdrawalsEnabled || !withdrawBank}
++                value={withdrawAccountNumber}
++                onChange={(e) => {
++                  setWithdrawAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 10));
++                  setWithdrawAccountName('');
++                  setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
++                }}
++                placeholder="0123456789"
++                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-base font-bold tabular-nums tracking-wider disabled:opacity-50"
+               />
++              <p className="text-[10px] text-slate-500 mt-1">
++                {withdrawBank
++                  ? `Enter your 10-digit ${withdrawBank.name} account number`
++                  : 'Select your bank first'}
++              </p>
+             </div>
+ 
++            {accountResolveState === 'resolving' && (
++              <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/35 text-[11px] text-blue-200">
++                <p className="font-bold">Verifying account name…</p>
++              </div>
++            )}
++
++            {accountResolveState === 'resolved' && withdrawAccountName && (
++              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-[11px] text-emerald-200">
++                <p className="font-bold">Account name verified</p>
++                <p className="uppercase tracking-wide">{withdrawAccountName}</p>
++              </div>
++            )}
++
++            {accountResolveState === 'failed' && accountResolveError && (
++              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 text-[11px] text-red-200">
++                <p>{accountResolveError}</p>
++              </div>
++            )}
++
+             <button
+               type="submit"
+-              disabled={!withdrawalsEnabled || walletSubmitting || !realMoneyAllowed || Boolean(pendingWithdrawIntent)}
++              disabled={
++                !withdrawalsEnabled ||
++                walletSubmitting ||
++                !realMoneyAllowed ||
++                Boolean(pendingWithdrawIntent) ||
++                !withdrawBank ||
++                withdrawAccountNumber.length !== 10 ||
++                accountResolveState === 'resolving' ||
++                !withdrawAccountName
++              }
+               className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm disabled:opacity-40"
+             >
+-              {!withdrawalsEnabled
+-                ? 'Withdrawals Disabled Pending Server Integration'
+-                : walletSubmitting
+-                  ? 'Processing...'
+-                  : 'Submit Withdrawal'}
++              {withdrawalsBlocked
++                ? 'Withdrawals unavailable'
++                : !withdrawalsEnabled
++                  ? 'Withdrawals Disabled Pending Server Integration'
++                  : walletSubmitting
++                    ? 'Processing...'
++                    : accountResolveState === 'resolving'
++                      ? 'Verifying account...'
++                      : !withdrawAccountName
++                        ? 'Verify account to continue'
++                        : 'Submit Withdrawal'}
+             </button>
+           </form>
+           );
+@@ -8197,14 +8621,14 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 >
+                   <ArrowLeft className="w-4 h-4" />
+                 </button>
+-                <h2 className="text-lg font-extrabold">Settings & Compliance</h2>
++                <h2 className="text-lg font-extrabold">{t('settings.title')}</h2>
+               </div>
+               <NyvoraLogo size="xs" showWordmark={false} />
+             </div>
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Country & Preferred Currency
++                {t('settings.countryCurrency')}
+               </label>
+               <button
+                 type="button"
+@@ -8221,7 +8645,23 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Display username
++                {t('settings.language')}
++              </label>
++              <div className="flex items-center gap-2">
++                <span className="text-lg">🌐</span>
++                <LanguagePicker
++                  value={language}
++                  onChange={(code) => void handleChangeLanguage(code)}
++                />
++              </div>
++              <p className="text-[11px] text-slate-400 mt-1.5">
++                {t('settings.languageHelp')}
++              </p>
++            </div>
++
++            <div>
++              <label className="block text-xs text-slate-300 mb-1.5">
++                {t('settings.displayUsername')}
+               </label>
+               <input
+                 value={settingsUsername}
+@@ -8232,12 +8672,12 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                KYC Full Legal Name (required for high payouts & Lexus RX 350 delivery)
++                {t('settings.kycName')}
+               </label>
+               <input
+                 value={kycFullNameInput}
+                 onChange={(e) => setKycFullNameInput(e.target.value)}
+-                placeholder="Full name on government ID"
++                placeholder={t('settings.kycPlaceholder')}
+                 className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm"
+               />
+               {platformConfig?.userCompliance && (
+@@ -8250,9 +8690,9 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div className="p-4 rounded-xl bg-[#11151E] border border-[#232A3B] flex items-center justify-between">
+               <div>
+-                <p className="text-sm font-semibold">Push Notifications</p>
++                <p className="text-sm font-semibold">{t('settings.push')}</p>
+                 <p className="text-[11px] text-slate-400">
+-                  Round opens & payout alerts
++                  {t('settings.pushHelp')}
+                 </p>
+               </div>
+               <button
+@@ -9336,11 +9776,11 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+       {showBottomTabs && (
+         <nav className="shrink-0 grid grid-cols-5 h-16 bg-[#11151E] border-t border-[#232A3B] px-1">
+           {[
+-            { id: 'home' as MobileScreen, label: 'Home', icon: Home },
+-            { id: 'games' as MobileScreen, label: 'Cards', icon: Grid },
+-            { id: 'wallet' as MobileScreen, label: 'Wallet', icon: Wallet },
++            { id: 'home' as MobileScreen, label: t('nav.home'), icon: Home },
++            { id: 'games' as MobileScreen, label: t('nav.games'), icon: Grid },
++            { id: 'wallet' as MobileScreen, label: t('nav.wallet'), icon: Wallet },
+             { id: 'winners' as MobileScreen, label: 'Winners', icon: Trophy },
+-            { id: 'profile' as MobileScreen, label: 'Profile', icon: UserIcon },
++            { id: 'profile' as MobileScreen, label: t('nav.profile'), icon: UserIcon },
+           ].map((tab) => {
+             const active = activeScreen === tab.id;
+             return (
+diff --git a/src/components/OwnerDashboard.tsx b/src/components/OwnerDashboard.tsx
+index 2eb4d69..0c9ef5e 100644
+--- a/src/components/OwnerDashboard.tsx
++++ b/src/components/OwnerDashboard.tsx
+@@ -53,9 +53,14 @@ import {
+ } from 'lucide-react';
+ import { apiRequest } from '../lib/api';
+ import {
++  CARD_MEDIA_ACCEPT,
+   compressImageFileToDataUrl,
+   extractImageIdFromUrl,
++  fileToDataUrl,
++  inferCardMediaType,
++  isVideoFile,
+   normalizePrizeImageList,
++  validateCardMediaFile,
+ } from '../lib/imageUtils';
+ import { DEFAULT_GAME_TYPES } from '../lib/firebaseGameRestoration';
+ import { CARD_TOTAL_SLOTS, getSymbolForNumber } from '../lib/numberSymbols';
+@@ -140,6 +145,7 @@ const DELEGATABLE_PERMISSION_LABELS: Array<{ key: StaffPermission; label: string
+ const ROLE_DEFAULT_PERMISSIONS_MAP: Record<Exclude<StaffRole, 'owner'>, StaffPermission[]> = {
+   worker: STAFF_ROLE_TEMPLATES.worker.defaultPermissions,
+   support: STAFF_ROLE_TEMPLATES.support.defaultPermissions,
++  ambassador: STAFF_ROLE_TEMPLATES.ambassador.defaultPermissions,
+   moderator: STAFF_ROLE_TEMPLATES.moderator.defaultPermissions,
+   payments_assistant: STAFF_ROLE_TEMPLATES.payments_assistant.defaultPermissions,
+   game_manager: STAFF_ROLE_TEMPLATES.game_manager.defaultPermissions,
+@@ -1763,8 +1769,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+     try {
+       const uploadedItems: PrizeImageItem[] = [];
+       for (const file of selectedFiles) {
+-        const base64Data = await compressImageFileToDataUrl(file);
+-        const res = await apiRequest<{ ok: boolean; imageId: string; imageUrl: string }>(
++        const validation = validateCardMediaFile(file);
++        if (!validation.ok) {
++          throw new Error(validation.message);
++        }
++        const base64Data =
++          validation.mediaType === 'video'
++            ? await fileToDataUrl(file)
++            : await compressImageFileToDataUrl(file);
++        const res = await apiRequest<{ ok: boolean; imageId: string; imageUrl: string; mimeType?: string }>(
+           '/owner/prize-images/upload',
+           {
+             method: 'POST',
+@@ -1783,6 +1796,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+           imageUrl: res.imageUrl,
+           source: 'upload',
+           isPrimary: current.length === 0 && uploadedItems.length === 0,
++          mediaType: validation.mediaType,
++          mimeType: res.mimeType || file.type || null,
+         });
+       }
+       const combined = [...current, ...uploadedItems].slice(0, 16);
+@@ -1969,8 +1984,13 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+     try {
+       const added: PrizeImageItem[] = [];
+       for (const file of selectedFiles) {
+-        const base64Data = await compressImageFileToDataUrl(file);
+-        const res = await apiRequest<{ ok: boolean; imageId?: string; imageUrl: string }>('/owner/prize-images/upload', {
++        const validation = validateCardMediaFile(file);
++        if (!validation.ok) {
++          throw new Error(validation.message);
++        }
++        const base64Data =
++          validation.mediaType === 'video' ? await fileToDataUrl(file) : await compressImageFileToDataUrl(file);
++        const res = await apiRequest<{ ok: boolean; imageId?: string; imageUrl: string; mimeType?: string }>('/owner/prize-images/upload', {
+           method: 'POST',
+           body: JSON.stringify({ dataUrl: base64Data, prizeType: libPrizeType }),
+         });
+@@ -1982,6 +2002,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+           imageUrl: res.imageUrl,
+           source: 'upload',
+           isPrimary: libPrizeImages.length === 0 && added.length === 0,
++          mediaType: validation.mediaType,
++          mimeType: res.mimeType || file.type || null,
+         });
+       }
+       const next = [...libPrizeImages, ...added].slice(0, 16);
+@@ -3035,7 +3057,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+                   </span>
+                 </div>
+                 <p className="text-[11px] text-slate-400">
+-                  All deposits, Afriex API keys, webhook signature secrets, wallet credits, withdrawals, and ledger updates are handled exclusively by FD53.
++                  All deposits, Paystack keys, webhook signature secrets, wallet credits, withdrawals, and ledger updates are handled exclusively by FD53.
+                 </p>
+               </div>
+ 
+@@ -3340,7 +3362,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+                   className="px-2 py-1 rounded-lg bg-[#11151E] border border-[#232A3B] text-[10px] font-bold text-slate-200 shrink-0"
+                 >
+                   <option value="all">All Rails</option>
+-                  <option value="afriex">Afriex</option>
+                   <option value="wallet">Wallet</option>
+                   <option value="paystack">Paystack</option>
+                   <option value="stripe">Stripe</option>
+@@ -3778,7 +3799,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+                           <input
+                             type="file"
+                             multiple
+-                            accept="image/*"
++                            accept={CARD_MEDIA_ACCEPT}
+                             className="hidden"
+                             onChange={(e) => void handleUploadLibraryPrizeImage(e)}
+                           />
+@@ -3802,12 +3823,22 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+                                 img.isPrimary ? 'border-amber-400' : 'border-[#232A3B]'
+                               }`}
+                             >
+-                              <img
+-                                src={img.imageUrl}
+-                                alt={`Lib prize ${idx + 1}`}
+-                                referrerPolicy="no-referrer"
+-                                className="w-full h-full object-cover"
+-                              />
++                              {inferCardMediaType(img) === 'video' ? (
++                                <video
++                                  src={img.imageUrl}
++                                  poster={img.posterUrl || undefined}
++                                  muted
++                                  playsInline
++                                  className="w-full h-full object-cover"
++                                />
++                              ) : (
++                                <img
++                                  src={img.imageUrl}
++                                  alt={`Lib prize ${idx + 1}`}
++                                  referrerPolicy="no-referrer"
++                                  className="w-full h-full object-cover"
++                                />
++                              )}
+                               <button
+                                 type="button"
+                                 title="Set Cover"
+@@ -4367,7 +4398,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
+                       <input
+                         type="file"
+                         multiple
+-                        accept="image/*"
++                        accept={CARD_MEDIA_ACCEPT}
+                         className="hidden"
+                         onChange={(e) => {
