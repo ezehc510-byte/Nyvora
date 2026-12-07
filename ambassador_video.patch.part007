@@ -1,0 +1,320 @@
+@@ -3079,6 +3411,8 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+           imageUrl: res.imageUrl,
+           source: 'upload',
+           isPrimary: newCardImages.length === 0 && uploaded.length === 0,
++          mediaType: validation.mediaType,
++          mimeType: res.mimeType || file.type || null,
+         });
+       }
+       if (uploaded.length > 0) {
+@@ -3592,7 +3926,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                   required
+                   value={userAdTitle}
+                   onChange={(e) => setUserAdTitle(e.target.value)}
+-                  placeholder="e.g. Afriex Global Payouts Promo"
++                  placeholder="e.g. Paystack Payouts Promo"
+                   className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#181D29] border border-[#232A3B] text-xs"
+                 />
+               </div>
+@@ -4114,7 +4448,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               className="w-full min-h-[46px] rounded-xl bg-white text-slate-900 font-bold text-xs flex items-center justify-center gap-2 hover:bg-slate-100 disabled:opacity-60"
+             >
+               <span className="text-base font-extrabold text-blue-600">G</span>
+-              {googleSubmitting ? 'Connecting Google...' : 'Continue with Google'}
++              {googleSubmitting ? 'Connecting Google...' : t('auth.continueWithGoogle')}
+             </button>
+ 
+             <div className="flex items-center gap-3 text-[11px] text-slate-500">
+@@ -4126,7 +4460,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+             <form onSubmit={handleLogin} className="space-y-4">
+               <div>
+                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
+-                  Email address
++                  {t('auth.email')}
+                 </label>
+                 <input
+                   type="email"
+@@ -4180,7 +4514,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 disabled={authSubmitting}
+                 className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm hover:bg-amber-400 disabled:opacity-50"
+               >
+-                {authSubmitting ? 'Signing in...' : 'Log in'}
++                {authSubmitting ? t('auth.signingIn') : t('auth.login')}
+               </button>
+             </form>
+ 
+@@ -4219,7 +4553,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 )}
+                 <div>
+                   <h2 className="text-xl font-extrabold leading-tight">
+-                    {addingAccountMode && user ? 'Create 2nd account' : 'Create account'}
++                    {addingAccountMode && user ? 'Create 2nd account' : t('auth.createAccount')}
+                   </h2>
+                   <p className="text-[11px] text-slate-400">NyvoraFD53 Player Account</p>
+                 </div>
+@@ -4260,7 +4594,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+               <div>
+                 <label className="block text-xs font-medium text-slate-300 mb-1">
+-                  Username
++                  {t('auth.languageLabel')}
++                </label>
++                <LanguagePicker
++                  value={signupLanguage}
++                  onChange={(code) => setSignupLanguage(setLanguage(code))}
++                />
++                <p className="text-[10px] text-slate-400 mt-1">{t('auth.languageHelp')}</p>
++              </div>
++              <div>
++                <label className="block text-xs font-medium text-slate-300 mb-1">
++                  {t('auth.username')}
+                 </label>
+                 <input
+                   required
+@@ -4277,7 +4621,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+               <div>
+                 <label className="block text-xs font-medium text-slate-300 mb-1">
+-                  Email
++                  {t('auth.email')}
+                 </label>
+                 <input
+                   type="email"
+@@ -4294,7 +4638,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+               <div>
+                 <label className="block text-xs font-medium text-slate-300 mb-1">
+-                  Phone (optional)
++                  {t('auth.phone')}
+                 </label>
+                 <input
+                   value={signupPhone}
+@@ -4327,7 +4671,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+               <div>
+                 <label className="block text-xs font-medium text-slate-300 mb-1">
+-                  Invite / Referral Code (optional)
++                  {t('auth.inviteCode')}
+                 </label>
+                 <div className="relative">
+                   <input
+@@ -4351,8 +4695,10 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                   className="mt-0.5 accent-amber-500"
+                 />
+                 <span className="text-[11px] text-slate-300 leading-snug">
+-                  I confirm I am at least {activeCountryOption?.minAge || 18} years old and comply
+-                  with gaming laws in {activeCountryOption?.countryName || 'Nigeria'}.
++                  {t('auth.ageConfirm', {
++                    age: activeCountryOption?.minAge || 18,
++                    country: activeCountryOption?.countryName || 'Nigeria',
++                  })}
+                 </span>
+               </label>
+               <button
+@@ -4360,7 +4706,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 disabled={authSubmitting}
+                 className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
+               >
+-                {authSubmitting ? 'Creating...' : 'Create account'}
++                {authSubmitting ? t('auth.creating') : t('auth.createAccount')}
+               </button>
+             </form>
+ 
+@@ -4391,7 +4737,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               className="w-full min-h-[46px] rounded-xl bg-white text-slate-900 font-bold text-xs flex items-center justify-center gap-2 hover:bg-slate-100 disabled:opacity-60"
+             >
+               <span className="text-base font-extrabold text-blue-600">G</span>
+-              {googleSubmitting ? 'Connecting Google...' : 'Continue with Google'}
++              {googleSubmitting ? 'Connecting Google...' : t('auth.continueWithGoogle')}
+             </button>
+ 
+             <p className="text-center text-xs text-slate-400">
+@@ -4687,13 +5033,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 >
+                   {isImgValid(heroUrl) ? (
+                     <div className="relative h-40 bg-[#181D29]">
+-                      <img
+-                        src={heroUrl}
+-                        alt={sc.prizeSpec?.title || sc.title}
+-                        referrerPolicy="no-referrer"
+-                        onError={() => markImgBroken(heroUrl)}
+-                        className="w-full h-full object-cover"
+-                      />
++                      {inferCardMediaType(validScImages[0] || {}) === 'video' ? (
++                        <video src={heroUrl} muted playsInline className="w-full h-full object-cover" />
++                      ) : (
++                        <img
++                          src={heroUrl}
++                          alt={sc.prizeSpec?.title || sc.title}
++                          referrerPolicy="no-referrer"
++                          onError={() => markImgBroken(heroUrl)}
++                          className="w-full h-full object-cover"
++                        />
++                      )}
+                       <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/35 to-transparent" />
+                       {scImages.length > 1 && (
+                         <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white tabular-nums">
+@@ -4854,13 +5204,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     >
+                       {isImgValid(mainImgUrl) ? (
+                         <div className="relative h-28 bg-[#181D29] shrink-0">
+-                          <img
+-                            src={mainImgUrl}
+-                            alt={card.prizeSpec?.title || card.title}
+-                            referrerPolicy="no-referrer"
+-                            onError={() => markImgBroken(mainImgUrl)}
+-                            className="w-full h-full object-cover"
+-                          />
++                          {inferCardMediaType(validCardImages[0] || {}) === 'video' ? (
++                            <video src={mainImgUrl!} muted playsInline className="w-full h-full object-cover" />
++                          ) : (
++                            <img
++                              src={mainImgUrl}
++                              alt={card.prizeSpec?.title || card.title}
++                              referrerPolicy="no-referrer"
++                              onError={() => markImgBroken(mainImgUrl)}
++                              className="w-full h-full object-cover"
++                            />
++                          )}
+                           <div className="absolute inset-0 bg-gradient-to-t from-[#11151E] via-transparent to-transparent" />
+                           {isCarOrItem && (
+                             <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-extrabold uppercase">
+@@ -5202,7 +5556,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                           {newCardPhotoBusy ? 'Uploading...' : 'Upload Photos'}
+                           <input
+                             type="file"
+-                            accept="image/*"
++                            accept={CARD_MEDIA_ACCEPT}
+                             multiple
+                             disabled={newCardPhotoBusy}
+                             onChange={(e) => {
+@@ -5350,13 +5704,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                         <div className="flex items-center justify-between gap-2.5">
+                           <div className="flex items-center gap-2.5 min-w-0">
+                             {isImgValid(thumbUrl) ? (
+-                              <img
+-                                src={thumbUrl}
+-                                alt={card.prizeSpec?.title || card.title}
+-                                referrerPolicy="no-referrer"
+-                                onError={() => markImgBroken(thumbUrl)}
+-                                className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0"
+-                              />
++                              inferCardMediaType(validCardImages[0] || {}) === 'video' ? (
++                                <video src={thumbUrl!} muted playsInline className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0" />
++                              ) : (
++                                <img
++                                  src={thumbUrl}
++                                  alt={card.prizeSpec?.title || card.title}
++                                  referrerPolicy="no-referrer"
++                                  onError={() => markImgBroken(thumbUrl)}
++                                  className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0"
++                                />
++                              )
+                             ) : (
+                               <span className="text-2xl font-extrabold shrink-0">
+                                 {resolvedPrizeType === 'car'
+@@ -5474,13 +5832,23 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               <div className="rounded-2xl bg-[#11151E] border border-amber-500/35 overflow-hidden space-y-2 p-3">
+                 <div className="relative h-52 rounded-xl overflow-hidden bg-[#181D29]">
+                   {isImgValid(activePhotoUrl) && (
+-                    <img
+-                      src={activePhotoUrl}
+-                      alt={selectedCard.prizeSpec?.title || selectedCard.title}
+-                      referrerPolicy="no-referrer"
+-                      onError={() => markImgBroken(activePhotoUrl)}
+-                      className="w-full h-full object-cover"
+-                    />
++                    inferCardMediaType(detailImages[safePhotoIdx]) === 'video' ? (
++                      <video
++                        src={activePhotoUrl}
++                        poster={detailImages[safePhotoIdx]?.posterUrl || undefined}
++                        controls
++                        playsInline
++                        className="w-full h-full object-cover"
++                      />
++                    ) : (
++                      <img
++                        src={activePhotoUrl}
++                        alt={selectedCard.prizeSpec?.title || selectedCard.title}
++                        referrerPolicy="no-referrer"
++                        onError={() => markImgBroken(activePhotoUrl)}
++                        className="w-full h-full object-cover"
++                      />
++                    )
+                   )}
+                   <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white tabular-nums">
+                     {safePhotoIdx + 1} / {detailImages.length}
+@@ -5515,12 +5883,16 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                           idx === safePhotoIdx ? 'border-amber-400 ring-1 ring-amber-400' : 'border-[#232A3B] opacity-65'
+                         }`}
+                       >
+-                        <img
+-                          src={img.imageUrl}
+-                          alt={`Thumbnail ${idx + 1}`}
+-                          referrerPolicy="no-referrer"
+-                          className="w-full h-full object-cover"
+-                        />
++                        {inferCardMediaType(img) === 'video' ? (
++                          <video src={img.imageUrl} muted playsInline className="w-full h-full object-cover" />
++                        ) : (
++                          <img
++                            src={img.imageUrl}
++                            alt={`Thumbnail ${idx + 1}`}
++                            referrerPolicy="no-referrer"
++                            className="w-full h-full object-cover"
++                          />
++                        )}
+                       </button>
+                     ))}
+                   </div>
+@@ -5569,14 +5941,21 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+             </div>
+ 
+-            {/* Universal Prize & Platform Share Breakdown (Owner/Admin Only) */}
+-            {(user?.role === 'owner' || user?.role === 'admin') && (() => {
++            {/* Universal Prize & Platform Share Breakdown (Owner/Admin Only).
++                Server-authoritative: the API sets viewerCanViewFinancials and sends the share
++                fields only to the owner or staff with financial/card permissions. Never render
++                this from cached roles, guessed values, or a cached card payload. */}
++            {selectedCard.viewerCanViewFinancials === true &&
++              Boolean(getStoredToken()) &&
++              (user?.role === 'owner' || user?.role === 'admin') &&
++              (() => {
+               const fb = selectedCard.financialBreakdown;
+-              const numCount = fb?.numberCount ?? selectedCard.totalSlots;
+-              const priceNgn = fb?.pricePerNumberNgn ?? selectedCard.entryPriceNgn;
+-              const collectedNgn = fb?.totalCollectedNgn ?? numCount * priceNgn;
+-              const payoutNgn = fb?.winnerPayoutNgn ?? selectedCard.prizePoolNgn;
+-              const shareNgn = fb?.platformShareNgn ?? Math.max(0, collectedNgn - payoutNgn);
++              if (!fb || typeof fb.platformShareNgn !== 'number') return null;
++              const numCount = fb.numberCount ?? selectedCard.totalSlots;
++              const priceNgn = fb.pricePerNumberNgn ?? selectedCard.entryPriceNgn;
++              const collectedNgn = fb.totalCollectedNgn ?? numCount * priceNgn;
++              const payoutNgn = fb.winnerPayoutNgn ?? Math.max(0, collectedNgn - fb.platformShareNgn);
++              const shareNgn = fb.platformShareNgn;
+               const mode = fb?.payoutMode ?? selectedCard.payoutMode ?? 'commission_percent';
+               const fxRate = platformConfig?.fx?.rateFromNgn ?? null;
+               const sym = activeCountryOption?.currencySymbol || '₦';
+@@ -6324,7 +6703,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     rel="noopener noreferrer"
+                     className="block w-full text-center py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
+                   >
+-                    Open Live Afriex Checkout
++                    Open Live Checkout
+                   </a>
+                 )}
+                 <div className="p-2.5 rounded-xl bg-[#0D1017] border border-[#232A3B] text-[11px] flex items-center justify-between">
+@@ -6349,11 +6728,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     }
+                     className="min-h-[42px] rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs disabled:opacity-50"
+                   >
+-                    {intentConfirming
+-                      ? 'Checking...'
+-                      : pendingCheckoutIntent.provider === 'afriex'
+-                        ? 'Verify Afriex Status'
+-                        : 'Confirm Payment'}
++                    {intentConfirming ? 'Checking...' : 'Confirm Payment'}
+                   </button>
+                   <button
+                     type="button"
