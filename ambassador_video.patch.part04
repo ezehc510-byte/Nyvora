@@ -1,799 +1,424 @@
-diff --git a/src/components/NyvoraMobileShell.tsx b/src/components/NyvoraMobileShell.tsx
-index ffa502d..6465916 100644
---- a/src/components/NyvoraMobileShell.tsx
-+++ b/src/components/NyvoraMobileShell.tsx
-@@ -38,8 +38,11 @@ import {
-   XCircle,
- } from 'lucide-react';
- import lexusExteriorImg from '../assets/images/lexus_rx350_exterior_1795162776713.jpg';
-+import { useLanguage } from '../i18n/LanguageProvider';
-+import { LanguagePicker } from './LanguagePicker';
- import lexusInteriorImg from '../assets/images/lexus_rx350_interior_1795162777365.jpg';
- import { NyvoraLogo } from './NyvoraLogo';
-+import { PaystackBankSelect, type PaystackBankOption } from './PaystackBankSelect';
- import { OwnerDashboard } from './OwnerDashboard';
- import { WorkerPortalPanel } from './WorkerPortalPanel';
- import { isFirebaseBackend } from '../lib/backendConfig';
-@@ -80,9 +83,13 @@ import {
-   parseAuthSuccessPayload,
- } from '../lib/authContract';
- import {
-+  CARD_MEDIA_ACCEPT,
-   compressImageFileToDataUrl,
-   extractImageIdFromUrl,
-+  fileToDataUrl,
-+  inferCardMediaType,
-   normalizePrizeImageList,
-+  validateCardMediaFile,
- } from '../lib/imageUtils';
- import { CARD_TOTAL_SLOTS, getSymbolForNumber } from '../lib/numberSymbols';
- import {
-@@ -139,7 +146,7 @@ function getCardImages(card: NyvoraCard | null | undefined): PrizeImageItem[] {
-   if (!card) return [];
-   const items: PrizeImageItem[] = [];
-   const seen = new Set<string>();
--  const pushImg = (img: { imageId?: string | null; imageUrl?: string | null; imageurl?: string | null; source?: PrizeImageSource | string | null; isPrimary?: boolean; caption?: string }) => {
-+  const pushImg = (img: { imageId?: string | null; imageUrl?: string | null; imageurl?: string | null; source?: PrizeImageSource | string | null; isPrimary?: boolean; caption?: string; mediaType?: string | null; mimeType?: string | null; posterUrl?: string | null }) => {
-     const url = ((img.imageUrl || (img as any).imageurl || '') as string).trim();
-     if (!url || seen.has(url)) return;
-     seen.add(url);
-@@ -149,6 +156,9 @@ function getCardImages(card: NyvoraCard | null | undefined): PrizeImageItem[] {
-       source: (img.source as PrizeImageItem['source']) || 'upload',
-       isPrimary: Boolean(img.isPrimary),
-       caption: img.caption,
-+      mediaType: (img.mediaType === 'video' || String(img.mimeType || '').startsWith('video/') || /\.(mp4|webm|mov|ogg)(\?|$)/.test(url) ? 'video' : 'image') as PrizeImageItem['mediaType'],
-+      mimeType: img.mimeType || null,
-+      posterUrl: img.posterUrl || null,
-     });
-   };
-   if (Array.isArray(card.prizeSpec?.images)) {
-@@ -198,11 +208,47 @@ interface NyvoraMobileShellProps {
-   platformPreview?: 'ios' | 'android';
- }
- 
-+const PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE =
-+  'Withdrawals will be available after our payment account is upgraded.';
-+const PAYSTACK_BANKS_CACHE_KEY = 'nyvora_paystack_banks_v1';
-+const PAYSTACK_BANKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+diff --git a/src/i18n/LanguageProvider.tsx b/src/i18n/LanguageProvider.tsx
+new file mode 100644
+index 0000000..6c68ced
+--- /dev/null
++++ b/src/i18n/LanguageProvider.tsx
+@@ -0,0 +1,107 @@
++/**
++ * Nyvora language provider.
++ *
++ * The saved language is loaded before first paint (localStorage cache), then
++ * reconciled with the FD53 account value as soon as `/auth/me` returns. Changing
++ * it updates the whole UI in the same tick — no logout, no reload — and the
++ * caller writes it back to FD53 so every other app and device follows.
++ */
++import React, {
++  createContext,
++  useCallback,
++  useContext,
++  useEffect,
++  useMemo,
++  useState,
++} from "react";
++import {
++  DEFAULT_LANGUAGE,
++  availableLanguages,
++  detectDeviceLanguage,
++  directionFor,
++  normalizeLanguage,
++  resolveLanguage,
++  translator,
++  type LanguageCode,
++  type LanguageMeta,
++} from "./index";
 +
-+interface PaystackBankCacheEntry {
-+  fetchedAt: number;
-+  banks: PaystackBankOption[];
-+}
++const STORAGE_KEY = "nyvora_language";
 +
-+function readCachedPaystackBanks(): PaystackBankCacheEntry | null {
++type LanguageContextValue = {
++  language: LanguageCode;
++  direction: "ltr" | "rtl";
++  languages: LanguageMeta[];
++  /** Instant, local-only change. Persist to FD53 separately. */
++  setLanguage: (language: string | null | undefined) => LanguageCode;
++  /** Adopt the account language without writing it back. */
++  syncLanguage: (language: string | null | undefined) => void;
++  t: (key: string, vars?: Record<string, string | number | undefined | null>) => string;
++};
++
++const LanguageContext = createContext<LanguageContextValue | null>(null);
++
++function readStoredLanguage(): LanguageCode {
 +  try {
-+    const raw = window.localStorage.getItem(PAYSTACK_BANKS_CACHE_KEY);
-+    if (!raw) return null;
-+    const parsed = JSON.parse(raw) as Partial<PaystackBankCacheEntry>;
-+    if (!Array.isArray(parsed.banks) || typeof parsed.fetchedAt !== 'number') return null;
-+    const banks = parsed.banks.filter(
-+      (bank): bank is PaystackBankOption =>
-+        Boolean(bank && typeof bank.code === 'string' && typeof bank.name === 'string')
-+    );
-+    return banks.length > 0 ? { fetchedAt: parsed.fetchedAt, banks } : null;
++    const stored = typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_KEY) : null;
++    const normalized = normalizeLanguage(stored);
++    if (normalized) return normalized;
 +  } catch {
-+    return null;
++    /* storage can be unavailable in private mode */
 +  }
++  return resolveLanguage(detectDeviceLanguage());
 +}
 +
-+function writeCachedPaystackBanks(banks: PaystackBankOption[]): void {
-+  try {
-+    const entry: PaystackBankCacheEntry = { fetchedAt: Date.now(), banks };
-+    window.localStorage.setItem(PAYSTACK_BANKS_CACHE_KEY, JSON.stringify(entry));
-+  } catch {
-+    // Storage can be blocked in embedded previews; the server cache still applies.
-+  }
++function applyDocumentLanguage(language: LanguageCode) {
++  if (typeof document === "undefined") return;
++  const root = document.documentElement;
++  root.lang = language;
++  root.dir = directionFor(language);
 +}
 +
- export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-   activeScreen,
-   onScreenChange,
-   platformPreview = 'ios',
- }) => {
-+  const { language, setLanguage, syncLanguage, t } = useLanguage();
-   const [baseUser, setBaseUser] = useState<User | null>(null);
-   const user = useMemo(() => {
-     if (!baseUser) return null;
-@@ -274,6 +320,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-   const [signupEmail, setSignupEmail] = useState('');
-   const [signupPhone, setSignupPhone] = useState('');
-   const [signupPassword, setSignupPassword] = useState('');
-+  const [signupLanguage, setSignupLanguage] = useState(() => language);
-   const [signupInviteCode, setSignupInviteCode] = useState(() => {
-     if (typeof window !== 'undefined') {
-       const params = new URLSearchParams(window.location.search);
-@@ -352,15 +399,25 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
- 
-   // Wallet forms (in local currency)
-   const [depositAmount, setDepositAmount] = useState('5000');
--  const [depositMethod, setDepositMethod] = useState('afriex');
-+  const [depositMethod, setDepositMethod] = useState('paystack');
-   const [depositIdempotencyKey, setDepositIdempotencyKey] = useState(() =>
-     generateIdempotencyKey('dep')
-   );
-   const [pendingDepositIntent, setPendingDepositIntent] =
-     useState<PaymentIntentRecord | null>(null);
-   const [withdrawAmount, setWithdrawAmount] = useState('');
--  const [withdrawDest, setWithdrawDest] = useState('');
--  const [withdrawMethod, setWithdrawMethod] = useState('afriex');
-+  const [withdrawBank, setWithdrawBank] = useState<PaystackBankOption | null>(null);
-+  const [withdrawBanks, setWithdrawBanks] = useState<PaystackBankOption[]>([]);
-+  const [withdrawBanksLoading, setWithdrawBanksLoading] = useState(false);
-+  const [withdrawBanksError, setWithdrawBanksError] = useState<string | null>(null);
-+  const [withdrawBanksRefreshTick, setWithdrawBanksRefreshTick] = useState(0);
-+  const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
-+  const [withdrawAccountName, setWithdrawAccountName] = useState('');
-+  const [accountResolveState, setAccountResolveState] = useState<
-+    'idle' | 'resolving' | 'resolved' | 'failed'
-+  >('idle');
-+  const [accountResolveError, setAccountResolveError] = useState<string | null>(null);
-+  const [withdrawBlockedMessage, setWithdrawBlockedMessage] = useState<string | null>(null);
-   const [withdrawIdempotencyKey, setWithdrawIdempotencyKey] = useState(() =>
-     generateIdempotencyKey('wd')
-   );
-@@ -368,6 +425,112 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     useState<PaymentIntentRecord | null>(null);
-   const [walletSubmitting, setWalletSubmitting] = useState(false);
- 
-+  // Load the Paystack-supported bank list (cached in localStorage for a day).
++export function LanguageProvider({ children }: { children: React.ReactNode }) {
++  const [language, setLanguageState] = useState<LanguageCode>(() => readStoredLanguage());
++
 +  useEffect(() => {
-+    if (activeScreen !== 'withdraw') return;
-+    let cancelled = false;
-+    const cached = readCachedPaystackBanks();
-+    if (cached) setWithdrawBanks(cached.banks);
-+    const cacheIsFresh = Boolean(
-+      cached && Date.now() - cached.fetchedAt < PAYSTACK_BANKS_CACHE_TTL_MS
-+    );
-+    if (cacheIsFresh) {
-+      setWithdrawBanksLoading(false);
-+      setWithdrawBanksError(null);
-+      return;
++    applyDocumentLanguage(language);
++    try {
++      window.localStorage.setItem(STORAGE_KEY, language);
++    } catch {
++      /* ignore */
 +    }
-+    setWithdrawBanksLoading(true);
-+    setWithdrawBanksError(null);
-+    apiRequest<{ ok: boolean; banks: PaystackBankOption[] }>('/bank/banks', { skipCache: true })
-+      .then((res) => {
-+        if (cancelled) return;
-+        if (Array.isArray(res?.banks) && res.banks.length > 0) {
-+          setWithdrawBanks(res.banks);
-+          writeCachedPaystackBanks(res.banks);
-+        } else {
-+          setWithdrawBanksError('Could not load the bank list.');
-+        }
-+      })
-+      .catch(() => {
-+        if (!cancelled) setWithdrawBanksError('Could not load the bank list.');
-+      })
-+      .finally(() => {
-+        if (!cancelled) setWithdrawBanksLoading(false);
-+      });
-+    return () => {
-+      cancelled = true;
-+    };
-+  }, [activeScreen, withdrawBanksRefreshTick]);
++  }, [language]);
 +
-+  // Ask the server whether Paystack payouts are available (Starter Business check).
-+  useEffect(() => {
-+    if (activeScreen !== 'withdraw') return;
-+    let cancelled = false;
-+    apiRequest<{ ok: boolean; blocked?: boolean; message?: string | null }>(
-+      '/payments/payout-capability',
-+      { skipCache: true }
-+    )
-+      .then((res) => {
-+        if (cancelled) return;
-+        setWithdrawBlockedMessage(
-+          res?.blocked ? res.message || PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE : null
-+        );
-+      })
-+      .catch(() => {
-+        // Keep the last known state; the withdrawal endpoint still guards payouts.
-+      });
-+    return () => {
-+      cancelled = true;
-+    };
-+  }, [activeScreen]);
-+
-+  // Resolve the account name before enabling submission.
-+  useEffect(() => {
-+    if (!withdrawBank || withdrawAccountNumber.length !== 10) {
-+      setWithdrawAccountName('');
-+      setAccountResolveState('idle');
-+      setAccountResolveError(null);
-+      return;
-+    }
-+    let cancelled = false;
-+    setWithdrawAccountName('');
-+    setAccountResolveState('resolving');
-+    setAccountResolveError(null);
-+    const timer = setTimeout(() => {
-+      apiRequest<{ ok: boolean; accountName?: string }>(
-+        `/bank/resolve-account?accountNumber=${encodeURIComponent(
-+          withdrawAccountNumber
-+        )}&bankCode=${encodeURIComponent(withdrawBank.code)}`,
-+        { skipCache: true }
-+      )
-+        .then((res) => {
-+          if (cancelled) return;
-+          if (res?.ok && res.accountName) {
-+            setWithdrawAccountName(res.accountName);
-+            setAccountResolveState('resolved');
-+          } else {
-+            setAccountResolveState('failed');
-+            setAccountResolveError(
-+              'We could not verify this account. Check the number and selected bank.'
-+            );
-+          }
-+        })
-+        .catch((err) => {
-+          if (cancelled) return;
-+          setAccountResolveState('failed');
-+          setAccountResolveError(
-+            err instanceof ApiRequestError && err.status === 400
-+              ? 'We could not verify this account. Check the number and selected bank.'
-+              : 'Account verification is unavailable right now. Please try again.'
-+          );
-+        });
-+    }, 450);
-+    return () => {
-+      cancelled = true;
-+      clearTimeout(timer);
-+    };
-+  }, [withdrawBank, withdrawAccountNumber]);
-+
-   // Chatroom & Opening Animation Stage
-   const [chatInput, setChatInput] = useState('');
-   const [chatSending, setChatSending] = useState(false);
-@@ -515,11 +678,18 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     userRef.current = user;
-   }, [user]);
- 
-+  // Adopt the language saved on the FD53 account as soon as the profile loads.
-+  // This is what makes the choice follow the user across apps and devices.
-+  useEffect(() => {
-+    if (user?.language) syncLanguage(user.language);
-+  }, [user?.language, syncLanguage]);
-+
-   useEffect(() => {
-     activeScreenRef.current = activeScreen;
-     setCurrentScreenName(activeScreen);
-   }, [activeScreen]);
- 
-+
-   useEffect(() => {
-     const handleHashCheck = () => {
-       if (wantsAdminFromLocation() && userRef.current && userRef.current.role !== 'player') {
-@@ -624,6 +794,107 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     window.setTimeout(() => setToast(null), 4200);
-   };
- 
-+  // Android back button: navigate previous screen; on Home, double-back to exit.
-+  const skipHistoryPushRef = useRef<boolean>(false);
-+  const exitPromptTimerRef = useRef<number | null>(null);
-+  const [exitPromptActive, setExitPromptActive] = useState<boolean>(false);
-+
-+  useEffect(() => {
-+    if (typeof window === 'undefined') return;
-+    window.history.replaceState(
-+      { screen: activeScreen, nyvora: true },
-+      '',
-+      window.location.href
-+    );
-+    // eslint-disable-next-line react-hooks/exhaustive-deps
++  const setLanguage = useCallback((next: string | null | undefined) => {
++    const normalized = resolveLanguage(next ?? DEFAULT_LANGUAGE);
++    setLanguageState(normalized);
++    return normalized;
 +  }, []);
 +
-+  useEffect(() => {
-+    if (typeof window === 'undefined') return;
-+    if (activeScreen === 'home') {
-+      skipHistoryPushRef.current = false;
-+      window.history.replaceState(
-+        { screen: 'home', nyvora: true },
-+        '',
-+        window.location.href
-+      );
-+      return;
-+    }
-+    if (skipHistoryPushRef.current) {
-+      skipHistoryPushRef.current = false;
-+      return;
-+    }
-+    window.history.pushState(
-+      { screen: activeScreen, nyvora: true },
-+      '',
-+      window.location.href
-+    );
-+  }, [activeScreen]);
-+
-+  useEffect(() => {
-+    if (typeof window === 'undefined') return;
-+    const handler = (e: PopStateEvent) => {
-+      const state = (e.state || null) as
-+        | { screen?: MobileScreen; nyvora?: boolean; __exitGuard?: boolean }
-+        | null;
-+      if (state?.nyvora) {
-+        if (state.__exitGuard) {
-+          if (exitPromptActive) {
-+            if (exitPromptTimerRef.current) {
-+              window.clearTimeout(exitPromptTimerRef.current);
-+              exitPromptTimerRef.current = null;
-+            }
-+            setExitPromptActive(false);
-+            return;
-+          }
-+          setExitPromptActive(true);
-+          showToast('Press back again to exit');
-+          window.history.pushState(
-+            { screen: 'home', nyvora: true, __exitGuard: true },
-+            '',
-+            window.location.href
-+          );
-+          exitPromptTimerRef.current = window.setTimeout(() => {
-+            setExitPromptActive(false);
-+            exitPromptTimerRef.current = null;
-+          }, 2000);
-+          return;
-+        }
-+        if (state.screen) {
-+          skipHistoryPushRef.current = true;
-+          onScreenChange(state.screen);
-+          return;
-+        }
-+      }
-+      if (activeScreenRef.current === 'home') {
-+        setExitPromptActive(true);
-+        showToast('Press back again to exit');
-+        window.history.pushState(
-+          { screen: 'home', nyvora: true, __exitGuard: true },
-+          '',
-+          window.location.href
-+        );
-+        exitPromptTimerRef.current = window.setTimeout(() => {
-+          setExitPromptActive(false);
-+          exitPromptTimerRef.current = null;
-+        }, 2000);
-+      } else {
-+        skipHistoryPushRef.current = true;
-+        onScreenChange('home');
-+      }
-+    };
-+    window.addEventListener('popstate', handler);
-+    return () => window.removeEventListener('popstate', handler);
-+  }, [activeScreen, exitPromptActive, onScreenChange, showToast]);
-+
-+  useEffect(() => {
-+    return () => {
-+      if (exitPromptTimerRef.current) {
-+        window.clearTimeout(exitPromptTimerRef.current);
-+      }
-+    };
++  const syncLanguage = useCallback((next: string | null | undefined) => {
++    const normalized = normalizeLanguage(next);
++    if (!normalized) return;
++    setLanguageState((current) => (current === normalized ? current : normalized));
 +  }, []);
 +
-   const reportErrorOnce = (err: unknown, fallback: string) => {
-     if (activeScreenRef.current === 'splash' && isBackendSleepingError(err)) {
-       return;
-@@ -1902,6 +2173,8 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-           countryCode: activeCountryCode,
-           ageVerified: signupAgeConfirmed,
-           inviteCode: signupInviteCode.trim() || undefined,
-+          // Saved on the FD53 identity, so every FD53 app opens in this language.
-+          language: signupLanguage,
-         }),
-       });
-       const parsed = parseAuthSuccessPayload(res, {
-@@ -1941,6 +2214,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-       setUser(parsed.user);
-       setCachedUser(parsed.user);
-       setOnboardingSeen(true);
-+      setLanguage(signupLanguage);
-       await Promise.all([loadConfig(false, true), loadPublicData(true), loadPrivateData(parsed.user, true)]);
-       showToast(`Account ready: ${parsed.user.username}`);
-       onScreenChange('home');
-@@ -2467,7 +2741,10 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-       } else if (purpose === 'withdraw') {
-         setPendingWithdrawIntent(null);
-         setWithdrawAmount('');
--        setWithdrawDest('');
-+        setWithdrawBank(null);
-+        setWithdrawAccountNumber('');
-+        setWithdrawAccountName('');
-+        setAccountResolveState('idle');
-         setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
-         await loadPrivateData(user, true);
-         showToast('Withdrawal settled via FD53!');
-@@ -2518,7 +2795,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     }
-     const providerLabel =
-       pendingDepositIntent?.providerName ||
--      (pendingDepositIntent?.provider === 'paystack' ? 'Paystack' : 'Afriex');
-+      'Paystack';
-     const selectedMethod = activeDepositRail?.id || depositMethod || 'paystack';
-     const selectedProviderLabel =
--      activeDepositRail?.name || (selectedMethod === 'paystack' ? 'Paystack' : 'Afriex Global Rail');
-+      activeDepositRail?.name || 'Paystack';
- 
-     try {
-       const res = await apiRequest<
-@@ -2681,6 +2958,18 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-   const handleWithdraw = async (e: React.FormEvent) => {
-     e.preventDefault();
-     setErrorBanner(null);
-+    if (!withdrawBank) {
-+      setErrorBanner('Select the bank that holds your account.');
-+      return;
-+    }
-+    if (withdrawAccountNumber.length !== 10) {
-+      setErrorBanner('Enter a valid 10-digit account number.');
-+      return;
-+    }
-+    if (accountResolveState !== 'resolved' || !withdrawAccountName) {
-+      setErrorBanner('Wait for your account name to be verified before submitting.');
-+      return;
-+    }
-     setWalletSubmitting(true);
-     try {
-       const res = await apiRequest<
-@@ -2694,8 +2983,11 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-         body: JSON.stringify({
-           amount: Number(withdrawAmount),
-           currency: activeCurrencyCode,
--          method: withdrawMethod,
--          destination: withdrawDest,
-+          method: 'paystack',
-+          destination: `${withdrawBank.name} ${withdrawAccountNumber}`,
-+          bankCode: withdrawBank.code,
-+          accountNumber: withdrawAccountNumber,
-+          accountName: withdrawAccountName,
-           countryCode: activeCountryCode,
-           idempotencyKey: withdrawIdempotencyKey,
-         }),
-@@ -2706,18 +2998,28 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-       if (res.requiresConfirmation && res.withdrawIntent) {
-         setPendingWithdrawIntent(res.withdrawIntent);
-         showToast(
--          `Withdrawal queued via ${res.withdrawIntent.providerName || withdrawMethod}. Confirm or await settlement.`
-+          `Withdrawal queued via ${res.withdrawIntent.providerName || 'Paystack'}. Confirm or await settlement.`
-         );
-         return;
-       }
-       setPendingWithdrawIntent(null);
-       setWithdrawAmount('');
--      setWithdrawDest('');
-+      setWithdrawBank(null);
-+      setWithdrawAccountNumber('');
-+      setWithdrawAccountName('');
-+      setAccountResolveState('idle');
-       setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
-       showToast('Withdrawal processed');
-       onScreenChange('wallet');
-     } catch (err) {
--      setErrorBanner(err instanceof Error ? err.message : 'Withdrawal failed');
-+      const message = err instanceof Error ? err.message : 'Withdrawal failed';
-+      const code = err instanceof ApiRequestError ? err.code : '';
-+      if (code === 'withdrawals_unavailable' || /starter business|third[- ]party payout/i.test(message)) {
-+        setWithdrawBlockedMessage(PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE);
-+        setErrorBanner(null);
-+      } else {
-+        setErrorBanner(message);
-+      }
-     } finally {
-       setWalletSubmitting(false);
-     }
-@@ -2789,6 +3091,29 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     }
-   };
- 
-+  /**
-+   * Instant language switch. The UI changes in the same tick, then the choice
-+   * is written to FD53 (account + preferences) so it syncs to every app and
-+   * device. No logout or reload is needed.
-+   */
-+  const handleChangeLanguage = async (next: string) => {
-+    const applied = setLanguage(next);
-+    setSignupLanguage(applied);
-+    if (!user) return;
-+    setUser((prev) => (prev ? { ...prev, language: applied } : prev));
-+    await Promise.all([
-+      apiRequest('/auth/me', {
-+        method: 'PATCH',
-+        body: JSON.stringify({ language: applied }),
-+      }).catch(() => {}),
-+      apiRequest('/preferences', {
-+        method: 'PATCH',
-+        body: JSON.stringify({ language: applied }),
-+      }).catch(() => {}),
-+    ]);
-+    showToast(t('common.saved'));
-+  };
++  const value = useMemo<LanguageContextValue>(
++    () => ({
++      language,
++      direction: directionFor(language),
++      languages: availableLanguages(),
++      setLanguage,
++      syncLanguage,
++      t: translator(language),
++    }),
++    [language, setLanguage, syncLanguage],
++  );
 +
-   const handleSaveSettings = async (e: React.FormEvent) => {
-     e.preventDefault();
-     if (!user) return;
-@@ -2796,11 +3121,12 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-       const [res] = await Promise.all([
-         apiRequest<{ data?: { user: User }; user?: User }>('/auth/me', {
-           method: 'PATCH',
--          body: JSON.stringify({ username: settingsUsername }),
-+          body: JSON.stringify({ username: settingsUsername, language }),
-         }),
-         apiRequest('/preferences', {
-           method: 'PATCH',
-           body: JSON.stringify({
-+            language,
-             countryCode: activeCountryCode,
-             currencyCode: activeCurrencyCode,
-             ...(kycFullNameInput.trim().length >= 3
-@@ -2812,7 +3138,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-       const updated = normalizeFd53User(res.data?.user || res.user);
-       if (updated) setUser(updated);
-       await loadConfig(false);
--      showToast('Profile & compliance settings saved');
-+      showToast(t('settings.saved'));
-     } catch (err) {
-       setErrorBanner(err instanceof Error ? err.message : 'Failed to update settings');
-     }
-@@ -3061,11 +3387,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-     try {
-       const uploaded: PrizeImageItem[] = [];
-       for (const file of Array.from(fileList).slice(0, 16 - newCardImages.length)) {
--        const dataUrl = await compressImageFileToDataUrl(file);
-+        const validation = validateCardMediaFile(file);
-+        if (!validation.ok) {
-+          throw new Error(validation.message);
-+        }
-+        const dataUrl =
-+          validation.mediaType === 'video' ? await fileToDataUrl(file) : await compressImageFileToDataUrl(file);
-         const res = await apiRequest<{
-           ok: boolean;
-           imageId: string;
-           imageUrl: string;
-+          mimeType?: string;
-           source: 'upload';
-         }>('/owner/prize-images/upload', {
-           method: 'POST',
-@@ -3079,6 +3411,8 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-           imageUrl: res.imageUrl,
-           source: 'upload',
-           isPrimary: newCardImages.length === 0 && uploaded.length === 0,
-+          mediaType: validation.mediaType,
-+          mimeType: res.mimeType || file.type || null,
-         });
-       }
-       if (uploaded.length > 0) {
-@@ -3592,7 +3926,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                   required
-                   value={userAdTitle}
-                   onChange={(e) => setUserAdTitle(e.target.value)}
--                  placeholder="e.g. Afriex Global Payouts Promo"
-+                  placeholder="e.g. Paystack Payouts Promo"
-                   className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#181D29] border border-[#232A3B] text-xs"
-                 />
-               </div>
-@@ -4114,7 +4448,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               className="w-full min-h-[46px] rounded-xl bg-white text-slate-900 font-bold text-xs flex items-center justify-center gap-2 hover:bg-slate-100 disabled:opacity-60"
-             >
-               <span className="text-base font-extrabold text-blue-600">G</span>
--              {googleSubmitting ? 'Connecting Google...' : 'Continue with Google'}
-+              {googleSubmitting ? 'Connecting Google...' : t('auth.continueWithGoogle')}
-             </button>
- 
-             <div className="flex items-center gap-3 text-[11px] text-slate-500">
-@@ -4126,7 +4460,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-             <form onSubmit={handleLogin} className="space-y-4">
-               <div>
-                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
--                  Email address
-+                  {t('auth.email')}
-                 </label>
-                 <input
-                   type="email"
-@@ -4180,7 +4514,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                 disabled={authSubmitting}
-                 className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm hover:bg-amber-400 disabled:opacity-50"
-               >
--                {authSubmitting ? 'Signing in...' : 'Log in'}
-+                {authSubmitting ? t('auth.signingIn') : t('auth.login')}
-               </button>
-             </form>
- 
-@@ -4219,7 +4553,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                 )}
-                 <div>
-                   <h2 className="text-xl font-extrabold leading-tight">
--                    {addingAccountMode && user ? 'Create 2nd account' : 'Create account'}
-+                    {addingAccountMode && user ? 'Create 2nd account' : t('auth.createAccount')}
-                   </h2>
-                   <p className="text-[11px] text-slate-400">NyvoraFD53 Player Account</p>
-                 </div>
-@@ -4260,7 +4594,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               </div>
-               <div>
-                 <label className="block text-xs font-medium text-slate-300 mb-1">
--                  Username
-+                  {t('auth.languageLabel')}
-+                </label>
-+                <LanguagePicker
-+                  value={signupLanguage}
-+                  onChange={(code) => setSignupLanguage(setLanguage(code))}
-+                />
-+                <p className="text-[10px] text-slate-400 mt-1">{t('auth.languageHelp')}</p>
-+              </div>
-+              <div>
-+                <label className="block text-xs font-medium text-slate-300 mb-1">
-+                  {t('auth.username')}
-                 </label>
-                 <input
-                   required
-@@ -4277,7 +4621,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               </div>
-               <div>
-                 <label className="block text-xs font-medium text-slate-300 mb-1">
--                  Email
-+                  {t('auth.email')}
-                 </label>
-                 <input
-                   type="email"
-@@ -4294,7 +4638,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               </div>
-               <div>
-                 <label className="block text-xs font-medium text-slate-300 mb-1">
--                  Phone (optional)
-+                  {t('auth.phone')}
-                 </label>
-                 <input
-                   value={signupPhone}
-@@ -4327,7 +4671,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               </div>
-               <div>
-                 <label className="block text-xs font-medium text-slate-300 mb-1">
--                  Invite / Referral Code (optional)
-+                  {t('auth.inviteCode')}
-                 </label>
-                 <div className="relative">
-                   <input
-@@ -4351,8 +4695,10 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                   className="mt-0.5 accent-amber-500"
-                 />
-                 <span className="text-[11px] text-slate-300 leading-snug">
--                  I confirm I am at least {activeCountryOption?.minAge || 18} years old and comply
--                  with gaming laws in {activeCountryOption?.countryName || 'Nigeria'}.
-+                  {t('auth.ageConfirm', {
-+                    age: activeCountryOption?.minAge || 18,
-+                    country: activeCountryOption?.countryName || 'Nigeria',
-+                  })}
-                 </span>
-               </label>
-               <button
-@@ -4360,7 +4706,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                 disabled={authSubmitting}
-                 className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm"
-               >
--                {authSubmitting ? 'Creating...' : 'Create account'}
-+                {authSubmitting ? t('auth.creating') : t('auth.createAccount')}
-               </button>
-             </form>
- 
-@@ -4391,7 +4737,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               className="w-full min-h-[46px] rounded-xl bg-white text-slate-900 font-bold text-xs flex items-center justify-center gap-2 hover:bg-slate-100 disabled:opacity-60"
-             >
-               <span className="text-base font-extrabold text-blue-600">G</span>
--              {googleSubmitting ? 'Connecting Google...' : 'Continue with Google'}
-+              {googleSubmitting ? 'Connecting Google...' : t('auth.continueWithGoogle')}
-             </button>
- 
-             <p className="text-center text-xs text-slate-400">
-@@ -4687,13 +5033,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                 >
-                   {isImgValid(heroUrl) ? (
-                     <div className="relative h-40 bg-[#181D29]">
--                      <img
--                        src={heroUrl}
--                        alt={sc.prizeSpec?.title || sc.title}
--                        referrerPolicy="no-referrer"
--                        onError={() => markImgBroken(heroUrl)}
--                        className="w-full h-full object-cover"
--                      />
-+                      {inferCardMediaType(validScImages[0] || {}) === 'video' ? (
-+                        <video src={heroUrl} muted playsInline className="w-full h-full object-cover" />
-+                      ) : (
-+                        <img
-+                          src={heroUrl}
-+                          alt={sc.prizeSpec?.title || sc.title}
-+                          referrerPolicy="no-referrer"
-+                          onError={() => markImgBroken(heroUrl)}
-+                          className="w-full h-full object-cover"
-+                        />
-+                      )}
-                       <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/35 to-transparent" />
-                       {scImages.length > 1 && (
-                         <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white tabular-nums">
-@@ -4854,13 +5204,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                     >
-                       {isImgValid(mainImgUrl) ? (
-                         <div className="relative h-28 bg-[#181D29] shrink-0">
--                          <img
--                            src={mainImgUrl}
--                            alt={card.prizeSpec?.title || card.title}
--                            referrerPolicy="no-referrer"
--                            onError={() => markImgBroken(mainImgUrl)}
--                            className="w-full h-full object-cover"
--                          />
-+                          {inferCardMediaType(validCardImages[0] || {}) === 'video' ? (
-+                            <video src={mainImgUrl!} muted playsInline className="w-full h-full object-cover" />
-+                          ) : (
-+                            <img
-+                              src={mainImgUrl}
-+                              alt={card.prizeSpec?.title || card.title}
-+                              referrerPolicy="no-referrer"
-+                              onError={() => markImgBroken(mainImgUrl)}
-+                              className="w-full h-full object-cover"
-+                            />
-+                          )}
-                           <div className="absolute inset-0 bg-gradient-to-t from-[#11151E] via-transparent to-transparent" />
-                           {isCarOrItem && (
-                             <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-extrabold uppercase">
-@@ -5202,7 +5556,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                           {newCardPhotoBusy ? 'Uploading...' : 'Upload Photos'}
-                           <input
-                             type="file"
--                            accept="image/*"
-+                            accept={CARD_MEDIA_ACCEPT}
-                             multiple
-                             disabled={newCardPhotoBusy}
-                             onChange={(e) => {
-@@ -5350,13 +5704,17 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-                         <div className="flex items-center justify-between gap-2.5">
-                           <div className="flex items-center gap-2.5 min-w-0">
-                             {isImgValid(thumbUrl) ? (
--                              <img
--                                src={thumbUrl}
--                                alt={card.prizeSpec?.title || card.title}
--                                referrerPolicy="no-referrer"
--                                onError={() => markImgBroken(thumbUrl)}
--                                className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0"
--                              />
-+                              inferCardMediaType(validCardImages[0] || {}) === 'video' ? (
-+                                <video src={thumbUrl!} muted playsInline className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0" />
-+                              ) : (
-+                                <img
-+                                  src={thumbUrl}
-+                                  alt={card.prizeSpec?.title || card.title}
-+                                  referrerPolicy="no-referrer"
-+                                  onError={() => markImgBroken(thumbUrl)}
-+                                  className="w-12 h-12 rounded-xl object-cover border border-[#232A3B] shrink-0"
-+                                />
-+                              )
-                             ) : (
-                               <span className="text-2xl font-extrabold shrink-0">
-                                 {resolvedPrizeType === 'car'
-@@ -5474,13 +5832,23 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
-               <div className="rounded-2xl bg-[#11151E] border border-amber-500/35 overflow-hidden space-y-2 p-3">
-                 <div className="relative h-52 rounded-xl overflow-hidden bg-[#181D29]">
-                   {isImgValid(activePhotoUrl) && (
--                    <img
--                      src={activePhotoUrl}
--                      alt={selectedCard.prizeSpec?.title || selectedCard.title}
--                      referrerPolicy="no-referrer"
--                      onError={() => markImgBroken(activePhotoUrl)}
--                      className="w-full h-full object-cover"
--                    />
-+                    inferCardMediaType(detailImages[safePhotoIdx]) === 'video' ? (
-+                      <video
-+                        src={activePhotoUrl}
-+                        poster={detailImages[safePhotoIdx]?.posterUrl || undefined}
-+                        controls
-+                        playsInline
-+                        className="w-full h-full object-cover"
-+                      />
-+                    ) : (
-+                      <img
-+                        src={activePhotoUrl}
-+                        alt={selectedCard.prizeSpec?.title || selectedCard.title}
-+                        referrerPolicy="no-referrer"
-+                        onError={() => markImgBroken(activePhotoUrl)}
-+                        className="w-full h-full object-cover"
-+                      />
-+                    )
-                   )}
-                   <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white tabular-nums">
-                     {safePhotoIdx + 1} / {detailImages.length}
++  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
++}
++
++export function useLanguage(): LanguageContextValue {
++  const value = useContext(LanguageContext);
++  if (!value) {
++    throw new Error("useLanguage must be used inside <LanguageProvider>");
++  }
++  return value;
++}
+diff --git a/src/i18n/catalogs.ts b/src/i18n/catalogs.ts
+new file mode 100644
+index 0000000..3d59918
+--- /dev/null
++++ b/src/i18n/catalogs.ts
+@@ -0,0 +1,654 @@
++/**
++ * FD53 translation catalogs — GENERATED FILE, do not edit.
++ *
++ * Source of truth: packages/i18n-core/catalogs/<tag>.json
++ * Add or edit a language there, then run: bun scripts/sync-i18n.ts
++ *
++ * Missing keys fall back to English. Interpolation uses `{name}` placeholders.
++ */
++
++export type Catalog = Record<string, string>;
++
++export const CATALOGS: Record<string, Catalog> = {
++  "en": {
++    "common.loading": "Loading…",
++    "common.save": "Save",
++    "common.cancel": "Cancel",
++    "common.back": "Back",
++    "common.continue": "Continue",
++    "common.retry": "Retry",
++    "common.close": "Close",
++    "common.language": "Language",
++    "common.searchLanguages": "Search all languages…",
++    "common.noLanguageMatch": "No language matches “{query}”.",
++    "common.settings": "Settings",
++    "common.error": "Something went wrong",
++    "common.saved": "Saved",
++    "nav.home": "Home",
++    "nav.games": "Games",
++    "nav.wallet": "Wallet",
++    "nav.notifications": "Notifications",
++    "nav.profile": "Profile",
++    "nav.settings": "Settings",
++    "nav.support": "Support",
++    "auth.login": "Log in",
++    "auth.signup": "Sign up",
++    "auth.createAccount": "Create account",
++    "auth.email": "Email",
++    "auth.username": "Username",
++    "auth.phone": "Phone (optional)",
++    "auth.password": "Password",
++    "auth.inviteCode": "Invite / Referral Code (optional)",
++    "auth.signingIn": "Signing in…",
++    "auth.creating": "Creating…",
++    "auth.logout": "Log out",
++    "auth.alreadyHaveAccount": "Already have an account?",
++    "auth.newHere": "New to NyvoraFD53?",
++    "auth.continueWithGoogle": "Continue with Google",
++    "auth.ageConfirm": "I confirm I am at least {age} years old and comply with gaming laws in {country}.",
++    "auth.languageLabel": "Preferred language",
++    "auth.languageHelp": "Used for app text, notifications and emails. You can change it later in Settings.",
++    "settings.title": "Settings & Compliance",
++    "settings.displayUsername": "Display username",
++    "settings.countryCurrency": "Country & Preferred Currency",
++    "settings.push": "Push Notifications",
++    "settings.pushHelp": "Round opens & payout alerts",
++    "settings.language": "Language",
++    "settings.languageHelp": "Your choice syncs across every FD53 app and device.",
++    "settings.saved": "Profile & compliance settings saved",
++    "settings.kycName": "KYC Full Legal Name",
++    "settings.kycPlaceholder": "Full name on government ID",
++    "wallet.balance": "Balance",
++    "wallet.deposit": "Deposit",
++    "wallet.withdraw": "Withdraw",
++    "notif.title": "Notifications",
++    "notif.welcome.title": "Welcome to {app}",
++    "notif.welcome.body": "Your account is ready. Choose your language in Settings.",
++    "notif.deposit.title": "Deposit received",
++    "notif.deposit.body": "We received {amount} on your account.",
++    "notif.withdrawal.title": "Withdrawal updated",
++    "notif.withdrawal.body": "Your withdrawal of {amount} has been {status}.",
++    "notif.prize.title": "You won a prize",
++    "notif.prize.body": "Congratulations! Your prize is ready to claim.",
++    "email.verifySubject": "Verify your {app} email",
++    "email.verifyHeading": "Verify your email",
++    "email.verifyIntro": "Enter the code below to confirm your email address for {app}.",
++    "email.resetSubject": "Reset your {app} password",
++    "email.resetHeading": "Reset your password",
++    "email.resetIntro": "Use the link below to choose a new password for {app}. This link expires soon.",
++    "email.footer": "If you did not request this, you can ignore this email.",
++    "error.generic": "Something went wrong. Please try again.",
++    "error.network": "We could not reach the server. Check your connection and try again.",
++    "error.unauthorized": "Please sign in to continue.",
++    "error.rateLimited": "Too many requests. Please wait a moment.",
++    "error.notFound": "We could not find what you were looking for.",
++  },
++  "ar": {
++    "common.loading": "جارٍ التحميل…",
++    "common.save": "حفظ",
++    "common.cancel": "إلغاء",
++    "common.back": "رجوع",
++    "common.continue": "متابعة",
++    "common.retry": "إعادة المحاولة",
++    "common.close": "إغلاق",
++    "common.language": "اللغة",
++    "common.settings": "الإعدادات",
++    "common.error": "حدث خطأ ما",
++    "common.saved": "تم الحفظ",
++    "nav.home": "الرئيسية",
++    "nav.games": "الألعاب",
++    "nav.wallet": "المحفظة",
++    "nav.notifications": "الإشعارات",
++    "nav.profile": "الملف الشخصي",
++    "nav.settings": "الإعدادات",
++    "nav.support": "الدعم",
++    "auth.login": "تسجيل الدخول",
++    "auth.signup": "إنشاء حساب",
++    "auth.createAccount": "إنشاء حساب",
++    "auth.email": "البريد الإلكتروني",
++    "auth.username": "اسم المستخدم",
++    "auth.phone": "الهاتف (اختياري)",
++    "auth.password": "كلمة المرور",
++    "auth.inviteCode": "رمز الدعوة / الإحالة (اختياري)",
++    "auth.signingIn": "جارٍ تسجيل الدخول…",
++    "auth.creating": "جارٍ الإنشاء…",
++    "auth.logout": "تسجيل الخروج",
++    "auth.alreadyHaveAccount": "لديك حساب بالفعل؟",
++    "auth.newHere": "جديد على NyvoraFD53؟",
++    "auth.continueWithGoogle": "المتابعة باستخدام Google",
++    "auth.ageConfirm": "أؤكد أن عمري {age} سنة على الأقل وألتزم بقوانين الألعاب في {country}.",
++    "auth.languageLabel": "اللغة المفضلة",
++    "auth.languageHelp": "تُستخدم لنصوص التطبيق والإشعارات ورسائل البريد. يمكنك تغييرها لاحقاً من الإعدادات.",
++    "settings.title": "الإعدادات والامتثال",
++    "settings.displayUsername": "اسم المستخدم المعروض",
++    "settings.countryCurrency": "الدولة والعملة المفضلة",
++    "settings.push": "الإشعارات الفورية",
++    "settings.pushHelp": "افتتاح الجولات وتنبيهات الدفع",
++    "settings.language": "اللغة",
++    "settings.languageHelp": "يتم مزامنة اختيارك عبر جميع تطبيقات وأجهزة FD53.",
++    "settings.saved": "تم حفظ إعدادات الملف الشخصي والامتثال",
++    "settings.kycName": "الاسم القانوني الكامل (KYC)",
++    "settings.kycPlaceholder": "الاسم الكامل في الهوية الحكومية",
++    "wallet.balance": "الرصيد",
++    "wallet.deposit": "إيداع",
++    "wallet.withdraw": "سحب",
++    "notif.title": "الإشعارات",
++    "notif.welcome.title": "مرحباً بك في {app}",
++    "notif.welcome.body": "حسابك جاهز. اختر لغتك من الإعدادات.",
++    "notif.deposit.title": "تم استلام الإيداع",
++    "notif.deposit.body": "استلمنا {amount} في حسابك.",
++    "notif.withdrawal.title": "تم تحديث السحب",
++    "notif.withdrawal.body": "أصبح سحبك بمبلغ {amount} {status}.",
++    "notif.prize.title": "لقد فزت بجائزة",
++    "notif.prize.body": "تهانينا! جائزتك جاهزة للمطالبة بها.",
++    "email.verifySubject": "تحقق من بريدك الإلكتروني على {app}",
++    "email.verifyHeading": "تحقق من بريدك الإلكتروني",
++    "email.verifyIntro": "أدخل الرمز أدناه لتأكيد عنوان بريدك الإلكتروني على {app}.",
++    "email.resetSubject": "إعادة تعيين كلمة مرور {app}",
++    "email.resetHeading": "إعادة تعيين كلمة المرور",
++    "email.resetIntro": "استخدم الرابط أدناه لاختيار كلمة مرور جديدة لـ {app}. ستنتهي صلاحية هذا الرابط قريباً.",
++    "email.footer": "إذا لم تطلب ذلك، يمكنك تجاهل هذا البريد.",
++    "error.generic": "حدث خطأ ما. يرجى المحاولة مرة أخرى.",
++    "error.network": "تعذر الوصول إلى الخادم. تحقق من اتصالك وحاول مرة أخرى.",
++    "error.unauthorized": "يرجى تسجيل الدخول للمتابعة.",
++    "error.rateLimited": "طلبات كثيرة جداً. يرجى الانتظار قليلاً.",
++    "error.notFound": "لم نتمكن من العثور على ما تبحث عنه.",
++  },
++  "es": {
++    "common.loading": "Cargando…",
++    "common.save": "Guardar",
++    "common.cancel": "Cancelar",
++    "common.back": "Atrás",
++    "common.continue": "Continuar",
++    "common.retry": "Reintentar",
++    "common.close": "Cerrar",
++    "common.language": "Idioma",
++    "common.settings": "Ajustes",
++    "common.error": "Algo salió mal",
++    "common.saved": "Guardado",
++    "nav.home": "Inicio",
++    "nav.games": "Juegos",
++    "nav.wallet": "Cartera",
++    "nav.notifications": "Notificaciones",
++    "nav.profile": "Perfil",
++    "nav.settings": "Ajustes",
++    "nav.support": "Soporte",
++    "auth.login": "Iniciar sesión",
++    "auth.signup": "Registrarse",
++    "auth.createAccount": "Crear cuenta",
++    "auth.email": "Correo electrónico",
++    "auth.username": "Nombre de usuario",
++    "auth.phone": "Teléfono (opcional)",
++    "auth.password": "Contraseña",
++    "auth.inviteCode": "Código de invitación / referido (opcional)",
++    "auth.signingIn": "Iniciando sesión…",
++    "auth.creating": "Creando…",
++    "auth.logout": "Cerrar sesión",
++    "auth.alreadyHaveAccount": "¿Ya tienes una cuenta?",
++    "auth.newHere": "¿Nuevo en NyvoraFD53?",
++    "auth.continueWithGoogle": "Continuar con Google",
++    "auth.ageConfirm": "Confirmo que tengo al menos {age} años y cumplo las leyes de juego de {country}.",
++    "auth.languageLabel": "Idioma preferido",
++    "auth.languageHelp": "Se usa para la interfaz, las notificaciones y los correos. Puedes cambiarlo en Ajustes.",
++    "settings.title": "Ajustes y cumplimiento",
++    "settings.displayUsername": "Nombre de usuario visible",
++    "settings.countryCurrency": "País y moneda preferida",
++    "settings.push": "Notificaciones push",
++    "settings.pushHelp": "Aperturas de rondas y alertas de pago",
++    "settings.language": "Idioma",
++    "settings.languageHelp": "Tu elección se sincroniza en todas las apps y dispositivos FD53.",
++    "settings.saved": "Ajustes de perfil y cumplimiento guardados",
++    "settings.kycName": "Nombre legal completo (KYC)",
++    "settings.kycPlaceholder": "Nombre completo en el documento oficial",
++    "wallet.balance": "Saldo",
++    "wallet.deposit": "Depositar",
++    "wallet.withdraw": "Retirar",
++    "notif.title": "Notificaciones",
++    "notif.welcome.title": "Bienvenido a {app}",
++    "notif.welcome.body": "Tu cuenta está lista. Elige tu idioma en Ajustes.",
++    "notif.deposit.title": "Depósito recibido",
++    "notif.deposit.body": "Recibimos {amount} en tu cuenta.",
++    "notif.withdrawal.title": "Retiro actualizado",
++    "notif.withdrawal.body": "Tu retiro de {amount} ha sido {status}.",
++    "notif.prize.title": "Has ganado un premio",
++    "notif.prize.body": "¡Felicidades! Tu premio está listo para reclamar.",
++    "email.verifySubject": "Verifica tu correo de {app}",
++    "email.verifyHeading": "Verifica tu correo",
++    "email.verifyIntro": "Introduce el código de abajo para confirmar tu correo en {app}.",
++    "email.resetSubject": "Restablece tu contraseña de {app}",
++    "email.resetHeading": "Restablece tu contraseña",
++    "email.resetIntro": "Usa el enlace de abajo para elegir una nueva contraseña de {app}. Este enlace caduca pronto.",
++    "email.footer": "Si no lo solicitaste, puedes ignorar este correo.",
++    "error.generic": "Algo salió mal. Inténtalo de nuevo.",
++    "error.network": "No pudimos conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.",
++    "error.unauthorized": "Inicia sesión para continuar.",
++    "error.rateLimited": "Demasiadas solicitudes. Espera un momento.",
++    "error.notFound": "No pudimos encontrar lo que buscas.",
++  },
++  "fr": {
++    "common.loading": "Chargement…",
++    "common.save": "Enregistrer",
++    "common.cancel": "Annuler",
++    "common.back": "Retour",
++    "common.continue": "Continuer",
++    "common.retry": "Réessayer",
++    "common.close": "Fermer",
++    "common.language": "Langue",
++    "common.settings": "Paramètres",
++    "common.error": "Une erreur est survenue",
++    "common.saved": "Enregistré",
++    "nav.home": "Accueil",
++    "nav.games": "Jeux",
++    "nav.wallet": "Portefeuille",
++    "nav.notifications": "Notifications",
++    "nav.profile": "Profil",
++    "nav.settings": "Paramètres",
++    "nav.support": "Assistance",
++    "auth.login": "Se connecter",
++    "auth.signup": "S'inscrire",
++    "auth.createAccount": "Créer un compte",
++    "auth.email": "E-mail",
++    "auth.username": "Nom d'utilisateur",
++    "auth.phone": "Téléphone (facultatif)",
++    "auth.password": "Mot de passe",
++    "auth.inviteCode": "Code d'invitation / parrainage (facultatif)",
++    "auth.signingIn": "Connexion…",
++    "auth.creating": "Création…",
++    "auth.logout": "Se déconnecter",
++    "auth.alreadyHaveAccount": "Vous avez déjà un compte ?",
++    "auth.newHere": "Nouveau sur NyvoraFD53 ?",
++    "auth.continueWithGoogle": "Continuer avec Google",
++    "auth.ageConfirm": "Je confirme avoir au moins {age} ans et respecter les lois sur les jeux d'argent en {country}.",
++    "auth.languageLabel": "Langue préférée",
++    "auth.languageHelp": "Utilisée pour l'interface, les notifications et les e-mails. Modifiable dans les paramètres.",
++    "settings.title": "Paramètres et conformité",
++    "settings.displayUsername": "Nom d'utilisateur affiché",
++    "settings.countryCurrency": "Pays et devise préférée",
++    "settings.push": "Notifications push",
++    "settings.pushHelp": "Ouvertures de parties et alertes de paiement",
++    "settings.language": "Langue",
++    "settings.languageHelp": "Votre choix se synchronise sur toutes les applis et appareils FD53.",
++    "settings.saved": "Paramètres de profil et de conformité enregistrés",
++    "settings.kycName": "Nom légal complet (KYC)",
++    "settings.kycPlaceholder": "Nom complet sur la pièce d'identité",
++    "wallet.balance": "Solde",
++    "wallet.deposit": "Dépôt",
++    "wallet.withdraw": "Retirer",
++    "notif.title": "Notifications",
++    "notif.welcome.title": "Bienvenue sur {app}",
++    "notif.welcome.body": "Votre compte est prêt. Choisissez votre langue dans les paramètres.",
++    "notif.deposit.title": "Dépôt reçu",
++    "notif.deposit.body": "Nous avons reçu {amount} sur votre compte.",
++    "notif.withdrawal.title": "Retrait mis à jour",
++    "notif.withdrawal.body": "Votre retrait de {amount} a été {status}.",
++    "notif.prize.title": "HAs gagné un prix",
++    "notif.prize.body": "Félicitations ! Votre prix est prêt à réclamer.",
++    "email.verifySubject": "Vérifier votre correiel {app}",
++    "email.verifyHeading": "Vérifier votre corriel",
++    "email.verifyIntro": "Entrez le code ci-despous pour confirmer votre adresse courriel pour {app}.",
++    "email.resetSubject": "Réinitialiser votre mot de passe {app}",
++    "email.resetHeading": "Réinitialiser votre mot de passe",
++    "email.resetIntro": "Utilisez le linc ci-despous pour choisir un nouveau mot de passe pour {app}. Ce lien expire bientôt .",
++    "email.footer": "Si vous n'avez pas fait cette demande, vous pouvez ignorer cet e-mail.",
++    "error.generic": "Une erreur sest survenue. Ressayez.",
++    "error.network": "Nous n'avons pas pu joindre le serveur. Vérifier votre connexion et ressayer.",
++    "error.unauthorized": "Connectez-vous pour continuer.",
++    "error.rateLimited": "Trop de requêtes. Veuillez un moment.",
++    "error.notFound": "Nous n'avons pas trouvé ce que vous cherciez.",
++  },
++  "languages.ts": "// FD53 language registry...",
++  "index.ts": "internal index file",
++};
++
++export type Catalog = Record<string, string>;
++
++//  languages.ts and index.ts are internal and exported for types/imports
