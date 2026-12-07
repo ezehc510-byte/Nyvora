@@ -1,0 +1,16 @@
+diff --git a/test-patch.txt b/test-patch.txt
+deleted file mode 100644
+index 311c8dd..0000000
+--- a/test-patch.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-PLACEHOLDER
+\ No newline at end of file
+diff --git a/test_small.txt b/test_small.txt
+deleted file mode 100644
+index 7e4413c..0000000
+--- a/test_small.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-import 'dotenv/config';
+-import express, { type Request, Response } from 'express';
