@@ -358,7 +358,7 @@ index efabecc..497705e 100644
 +        ? { language: normalizeLanguage(language)! }
 +        : {}),
        ...(typeof countryCode === 'string' && countryCode.trim() ? { countryCode: countryCode.trim() } : {}),
-       ...(typeof currencyCode === 'string' && countryCode.trim() ? { currencyCode: currencyCode.trim() } : {}),
+       ...(typeof currencyCode === 'string' && currencyCode.trim() ? { currencyCode: currencyCode.trim() } : {}),
        ...(typeof ageVerified === 'boolean' ? { ageVerified } : {}),
 @@ -5275,8 +5397,12 @@ async function startServer() {
    const handleSignup = async (req: Request, res: Response) => {
@@ -464,3 +464,377 @@ index efabecc..497705e 100644
      const activeProfile =
        profiles.find((p) => p.profileId === req.activeProfileId) ||
        profiles.find((p) => p.isActive) ||
+@@ -6062,7 +6214,11 @@ async function startServer() {
+     res.json({
+       ok: true,
+       data: {
+-        user: { ...req.user, activeProfileId: activeProfile.profileId },
++        user: {
++          ...req.user,
++          language,
++          activeProfileId: activeProfile.profileId,
++        },
+         preferences: loc.preference,
+         activeProfile,
+         profiles,
+@@ -6094,8 +6250,35 @@ async function startServer() {
+   app.get('/api/v1/users/me', requireAuth, handleProfileGet);
+ 
+   const handleProfilePatch = async (req: AuthedRequest, res: Response) => {
+-    const { username, phone, avatarEmoji, pushEnabled } = req.body as Record<string, unknown>;
++    const { username, phone, avatarEmoji, pushEnabled, language } = req.body as Record<string, unknown>;
++    const normalizedLanguage =
++      typeof language === 'string' ? normalizeLanguage(language) : undefined;
++    if (typeof language === 'string' && !normalizedLanguage) {
++      return res.status(400).json({
++        ok: false,
++        error: {
++          code: 'invalid_language',
++          message: `"${language}" is not a valid BCP 47 language tag.`,
++        },
++      });
++    }
++    if (normalizedLanguage) {
++      await upsertUserPreferenceOnFd53(req.user!.id, { language: normalizedLanguage });
++      // Mirror onto the FD53 identity so the language follows this account
++      // into every other FD53 app, not just Nyvora.
++      if (req.bearerToken) {
++        const core = await callFd53('/users/me/language', {
++          method: 'PUT',
++          body: { language: normalizedLanguage },
++          bearerToken: req.bearerToken,
++        }).catch(() => null);
++        if (!core?.ok) {
++          console.error('[Nyvora] Could not mirror language to FD53 identity', core?.status);
++        }
++      }
++    }
+     const body: Record<string, unknown> = {};
++    if (normalizedLanguage) body.language = normalizedLanguage;
+     if (typeof username === 'string' && username.trim()) {
+       body.name = username.trim();
+       body.username = username.trim();
+@@ -6139,6 +6322,7 @@ async function startServer() {
+         ...(typeof phone === 'string' ? { phone: phone.trim() } : {}),
+         ...(avatarEmoji !== undefined ? { avatarEmoji } : {}),
+         ...(pushEnabled !== undefined ? { pushEnabled } : {}),
++        ...(normalizedLanguage ? { language: normalizedLanguage } : {}),
+       });
+       return res.json({
+         ok: true,
+@@ -6160,6 +6344,7 @@ async function startServer() {
+       ...(typeof phone === 'string' ? { phone: phone.trim() } : {}),
+       ...(avatarEmoji !== undefined ? { avatarEmoji } : {}),
+       ...(pushEnabled !== undefined ? { pushEnabled } : {}),
++      ...(normalizedLanguage ? { language: normalizedLanguage } : {}),
+     });
+     return res.json({
+       ok: true,
+@@ -6560,26 +6745,51 @@ async function startServer() {
+     }
+   });
+ 
+-  // Prize Image Serving Endpoints (Public binary image proxy backed by memory/disk/FD53)
++  // Prize Image/Media Serving Endpoints (Public binary image/video proxy backed by memory/disk/FD53)
+   app.get('/api/v1/prizes/images/:imageId', async (req, res) => {
+     try {
+       const resolved = await resolvePrizeImageBytes(String(req.params.imageId));
+       if (!resolved) {
+         return res.status(404).json({
+           ok: false,
+-          error: { code: 'image_not_found', message: 'Prize image not found or missing stored bytes' },
++          error: { code: 'image_not_found', message: 'Prize media not found or missing stored bytes' },
+         });
+       }
+-      res.setHeader('Content-Type', resolved.mimeType);
++      const buffer = resolved.buffer;
++      const mimeType = resolved.mimeType;
++      const total = buffer.length;
++      res.setHeader('Content-Type', mimeType);
++      res.setHeader('Accept-Ranges', 'bytes');
+       res.setHeader('Cache-Control', 'public, max-age=3600');
+-      return res.status(200).send(resolved.buffer);
++
++      const range = String(req.headers.range || '').trim();
++      if (range) {
++        const m = range.match(/^bytes=(\d*)-(\d*)$/);
++        if (m) {
++          const start = m[1] ? Number(m[1]) : 0;
++          const end = m[2] ? Number(m[2]) : total - 1;
++          if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end < total) {
++            const chunk = buffer.subarray(start, end + 1);
++            res.status(206);
++            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
++            res.setHeader('Content-Length', String(chunk.length));
++            return res.send(chunk);
++          }
++        }
++        res.status(416);
++        res.setHeader('Content-Range', `bytes */${total}`);
++        return res.end();
++      }
++
++      res.setHeader('Content-Length', String(total));
++      return res.status(200).send(buffer);
+     } catch (err) {
+       console.error('[GET /api/v1/prizes/images/:imageId]', err);
+       return res.status(500).json({
+         ok: false,
+         error: {
+           code: 'image_read_failed',
+-          message: err instanceof Error ? err.message : 'Unable to read prize image',
++          message: err instanceof Error ? err.message : 'Unable to read prize media',
+         },
+       });
+     }
+@@ -6660,7 +6870,7 @@ async function startServer() {
+               activeReservations,
+               configMap,
+               loc.countryCode,
+-              false,
++              canViewCardFinancialShares(user),
+               { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
+             )
+           )
+@@ -6710,7 +6920,8 @@ async function startServer() {
+         req.body as FutureGameConfigInput,
+         req.user!.id,
+         loc.currencyCode,
+-        req.bearerToken
++        req.bearerToken,
++        canViewCardFinancialShares(req.user)
+       );
+       if (!result.ok) return res.status(result.status).json(result.data);
+       await writeAuditLog({
+@@ -6794,7 +7005,7 @@ async function startServer() {
+         activeReservations,
+         configMap,
+         loc.countryCode,
+-        user?.role === 'owner',
++        canViewCardFinancialShares(user),
+         { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
+       );
+       const inviteCodeParam = typeof req.query.inviteCode === 'string' ? req.query.inviteCode.trim() : '';
+@@ -8653,7 +8864,7 @@ async function startServer() {
+     });
+   });
+ 
+-  // Deposits are handled server-side via PaymentService (Google AI Studio SQLite or FD53) + Paystack/Afriex live checkout + signed webhooks
++  // Deposits are handled server-side via PaymentService (FD53) + Paystack checkout + signed webhooks
+   const handleInitiateDeposit = async (req: AuthedRequest, res: Response) => {
+     res.setHeader('Content-Type', 'application/json');
+     try {
+@@ -8698,11 +8909,8 @@ async function startServer() {
+         currency === 'NGN'
+           ? Math.round(amountRaw * 100) / 100
+           : Math.round((convertDisplayToNgn(amountRaw, currency, fx).canonicalAmountNgn || amountRaw) * 100) / 100;
+-      const requestedMethod = String(req.body?.method || req.body?.provider || '').trim().toLowerCase();
+-      const provider =
+-        requestedMethod === 'paystack' || (!readiness.afriexReady && readiness.paystackReady)
+-          ? 'paystack'
+-          : 'afriex';
++      // Paystack is the only supported deposit rail. Afriex is disabled.
++      const provider = 'paystack';
+       const idempotencyKey = String(
+         req.headers['idempotency-key'] || req.body?.idempotencyKey || `dep_${crypto.randomUUID()}`
+       ).trim();
+@@ -8755,12 +8963,7 @@ async function startServer() {
+             userId: replay.userid,
+             purpose: replay.purpose,
+             provider: replay.provider,
+-            providerName:
+-              replay.provider === 'paystack'
+-                ? 'Paystack Checkout'
+-                : readiness.paymentBackendProvider === 'aistudio'
+-                  ? 'Afriex Global Rail'
+-                  : 'Afriex Global Rail (FD53)',
++            providerName: 'Paystack Checkout',
+             status: replay.status,
+             canonicalCurrency: 'NGN' as const,
+             canonicalAmountNgn: replay.canonicalamountngn,
+@@ -8816,57 +9019,14 @@ async function startServer() {
+           });
+         }
+       } else {
+-        const afriexKey = (process.env.AFRIEX_API_KEY || '').trim();
+-        const afriexBase = resolveAfriexBaseUrl();
+-        const callbackUrl =
+-          readiness.publicWebhookBaseUrl ||
+-          ((process.env.APP_URL || '').trim().replace(/\/+$/, '') || 'https://nyvora.com.ng');
+-
+-        let fetchRes: any = null;
+-        let afJson: Record<string, unknown> = {};
+-        try {
+-          fetchRes = await fetch(`${afriexBase}/api/v1/checkout-session`, {
+-            method: 'POST',
+-            headers: {
+-              'x-api-key': afriexKey,
+-              Authorization: `Bearer ${afriexKey}`,
+-              'Content-Type': 'application/json',
+-              Accept: 'application/json',
+-            },
+-            body: JSON.stringify({
+-              amount: amountNgn,
+-              currency: 'NGN',
+-              reference,
+-              customerEmail: req.user!.email,
+-              redirectUrl: callbackUrl,
+-              metadata: { intentId, userId: req.user!.id, profileId: req.activeProfileId },
+-            }),
+-          });
+-          afJson = (await fetchRes.json().catch(() => ({}))) as Record<string, unknown>;
+-        } catch (fetchErr) {
+-          return res.status(502).json({
+-            ok: false,
+-            error: {
+-              code: 'afriex_network_error',
+-              message: fetchErr instanceof Error ? fetchErr.message : 'Network error connecting to Afriex API',
+-            },
+-          });
+-        }
+-
+-        const afData = (afJson.data && typeof afJson.data === 'object' ? afJson.data : afJson) as Record<string, unknown>;
+-        const rawCheckoutUrl = String(afData.checkoutUrl || afData.checkout_url || afData.paymentUrl || afData.url || '');
+-
+-        if (!fetchRes.ok || !rawCheckoutUrl || !rawCheckoutUrl.startsWith('https://')) {
+-          return res.status(502).json({
+-            ok: false,
+-            error: {
+-              code: 'afriex_checkout_failed',
+-              message: String(afJson.message || afJson.error || 'Afriex API rejected checkout-session creation or returned invalid URL.'),
+-              details: afJson,
+-            },
+-          });
+-        }
+-        checkoutUrl = rawCheckoutUrl;
++        return res.status(503).json({
++          ok: false,
++          error: {
++            code: 'paystack_not_ready',
++            message:
++              'Paystack is not ready for deposits. Check PAYSTACK_SECRET_KEY and the signed webhook configuration.',
++          },
++        });
+       }
+ 
+       const now = new Date().toISOString();
+@@ -8892,12 +9052,7 @@ async function startServer() {
+         updatedat: now,
+       });
+ 
+-      const providerName =
+-        provider === 'paystack'
+-          ? 'Paystack Checkout'
+-          : readiness.paymentBackendProvider === 'aistudio'
+-            ? 'Afriex Global Rail'
+-            : 'Afriex Global Rail (FD53)';
++      const providerName = 'Paystack Checkout';
+ 
+       return res.status(201).json({
+         ok: true,
+@@ -8942,7 +9097,7 @@ async function startServer() {
+   app.post('/api/v1/wallet/deposit', requireAuth, handleInitiateDeposit);
+   app.post('/api/v1/payments/deposits/initiate', requireAuth, handleInitiateDeposit);
+ 
+-  // Withdrawals are handled server-side via PaymentService (atomic balance debit) + Afriex payout API + signed webhook reconciliation
++  // Withdrawals are handled server-side via PaymentService (atomic balance debit) + Paystack Transfers + signed webhook reconciliation
+   const handleInitiateWithdraw = async (req: AuthedRequest, res: Response) => {
+     res.setHeader('Content-Type', 'application/json');
+     try {
+@@ -8964,10 +9119,11 @@ async function startServer() {
+         return res.status(503).json({
+           ok: false,
+           error: {
+-            code: 'payment_integration_disabled',
++            code: readiness.withdrawalsBlocked ? 'withdrawals_unavailable' : 'payment_integration_disabled',
+             message:
++              (readiness.withdrawalsBlocked ? readiness.withdrawalsMessage : null) ||
+               readiness.readinessIssues[0] ||
+-              'Real-money withdrawals are disabled until Afriex keys and server ledger are active.',
++              'Real-money withdrawals are disabled until Paystack keys, transfers and the server ledger are active.',
+             readinessIssues: readiness.readinessIssues,
+           },
+         });
+@@ -9021,7 +9177,7 @@ async function startServer() {
+         idempotencyKey,
+         destination,
+         withdrawalId,
+-        provider: 'afriex',
++        provider: 'paystack',
+       });
+ 
+       if (debit.idempotentReplay) {
+@@ -9043,13 +9199,11 @@ async function startServer() {
+       const txId = debit.txId;
+       const ledgerIdempKey = `wd_${idempotencyKey}`;
+ 
+-      const payoutRes = await callAfriexPayoutApi({
++      const payoutRes = await callPaystackTransferApi({
+         withdrawalId,
+         amountNgn: amountRaw,
+         destinationAccount: destination,
+-        destinationId: typeof req.body?.destinationId === 'string' ? req.body.destinationId : undefined,
+-        customerId: typeof req.body?.customerId === 'string' ? req.body.customerId : undefined,
+-        bankCode: typeof req.body?.bankCode === 'string' ? req.body.bankCode : undefined,
++        bankCode: typeof req.body?.bankCode === 'string' ? req.body.bankCode : '',
+         accountName: typeof req.body?.accountName === 'string' ? req.body.accountName : req.user!.username,
+         idempotencyKey,
+         userId: req.user!.id,
+@@ -9066,7 +9220,7 @@ async function startServer() {
+           displayamount: amountRaw,
+           fxrate: 1,
+           idempotencykey: `rev_${ledgerIdempKey}`,
+-          description: `Reversal of failed Afriex withdrawal ${withdrawalId}`,
++          description: `Reversal of failed Paystack transfer ${withdrawalId}`,
+           metadata: {
+             withdrawalId,
+             profileId: req.activeProfileId || `prof_${req.user!.id}`,
+@@ -9074,23 +9228,32 @@ async function startServer() {
+           createdat: new Date().toISOString(),
+         });
+         await paymentService.patchWalletTransaction(txId, { status: 'failed' });
++        if (payoutRes.errorCode === 'withdrawals_unavailable') {
++          return res.status(503).json({
++            ok: false,
++            error: {
++              code: 'withdrawals_unavailable',
++              message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++            },
++          });
++        }
+         return res.status(502).json({
+           ok: false,
+           error: {
+-            code: 'afriex_payout_failed',
+-            message: payoutRes.errorMessage || 'Live Afriex payout failed; wallet debit reversed.',
++            code: 'paystack_transfer_failed',
++            message: payoutRes.errorMessage || 'Live Paystack transfer failed; wallet debit reversed.',
+           },
+         });
+       }
+ 
+       const intentId = withdrawalId;
+-      const reference = payoutRes.afriexReference || withdrawalId;
++      const reference = payoutRes.reference || payoutRes.transferCode || withdrawalId;
+       await paymentService.insertPaymentIntent({
+         intentid: intentId,
+         idempotencykey: idempotencyKey,
+         userid: req.user!.id,
+         purpose: 'withdraw',
+-        provider: 'afriex',
++        provider: 'paystack',
+         status: 'pending',
+         canonicalcurrency: 'NGN',
+         canonicalamountngn: amountRaw,
+@@ -9107,10 +9270,7 @@ async function startServer() {
+       }).catch(() => {});
+ 
+       const updatedSummary = await buildWalletSummary(req.user!.id, 'NGN', fx, undefined, req.activeProfileId);
+-      const providerName =
+-        readiness.paymentBackendProvider === 'aistudio'
+-          ? 'Afriex Global Rail'
+-          : 'Afriex Global Rail (FD53)';
++      const providerName = 'Paystack Transfer';
+ 
+       return res.status(202).json({
+         ok: true,
