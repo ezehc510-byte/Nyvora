@@ -1,171 +1,3 @@
-@@ -13676,7 +14487,7 @@ async function startServer() {
-     return res.json({ ok: true, submissions: mySubmissions });
-   });
- 
--  // Owner Withdrawals Endpoints (PaymentService + Afriex payout readiness gated)
-+  // Owner Withdrawals Endpoints (PaymentService + Paystack Transfers readiness gated)
-   app.get('/api/v1/owner/withdrawals', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
-     const cfg = await getOrInitPlatformConfig();
-     const paymentService = getPaymentService();
-@@ -13702,7 +14513,7 @@ async function startServer() {
-           code: 'payment_integration_disabled',
-           message:
-             readiness.readinessIssues[0] ||
--            'Owner payouts are disabled until Afriex keys and server ledger are active.',
-+            'Owner payouts are disabled until Paystack keys, transfers and the server ledger are active.',
-           readinessIssues: readiness.readinessIssues,
-         },
-       });
-@@ -13788,7 +14599,7 @@ async function startServer() {
-         ok: false,
-         error: {
-           code: 'settlement_required',
--          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from Afriex webhook.',
-+          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from a Paystack transfer webhook.',
-         },
-       });
-     }
-@@ -13802,26 +14613,38 @@ async function startServer() {
-             code: 'payment_integration_disabled',
-             message:
-               readiness.readinessIssues[0] ||
--              'Real-money payouts are disabled until Afriex keys and server ledger are active.',
-+              'Real-money payouts are disabled until Paystack keys, transfers and the server ledger are active.',
-             readinessIssues: readiness.readinessIssues,
-           },
-         });
-       }
- 
--      // Call Afriex's real transaction/payout API
--      const payoutRes = await callAfriexPayoutApi({
--        withdrawalId: String(existing.withdrawalid || existing.id),
-+      const payoutReference = String(existing.reference || existing.withdrawalid || existing.id);
-+      if (String(existing.bankcode || '').startsWith('crypto:')) {
-+        return res.status(400).json({
-+          ok: false,
-+          error: {
-+            code: 'unsupported_payout_rail',
-+            message: 'Crypto payouts are not supported. Use a Nigerian bank account for Paystack Transfers.',
-+          },
-+        });
-+      }
-+
-+      // All withdrawals route through Paystack Transfers. Afriex payouts are disabled.
-+      const payoutRes = await callPaystackTransferApi({
-+        withdrawalId: payoutReference,
-         amountNgn: Number(existing.amountngn || 0),
--        destinationAccount: String(existing.destination || existing.accountnumber || ''),
--        bankCode: String(existing.bankcode || 'NG'),
-+        destinationAccount: String(existing.accountnumber || existing.destination || ''),
-+        bankCode: String(existing.bankcode || ''),
-         accountName: String(existing.accountname || 'Owner'),
-+        idempotencyKey: payoutReference,
-         userId: String(existing.userid || ''),
-       });
- 
-       const nextStatus = payoutRes.processingStatus; // 'processing' or 'failed'
-       await paymentService.updateOwnerWithdrawal(existing.id, {
-         status: nextStatus,
--        afriexreference: payoutRes.afriexReference || null,
-+        reference: payoutRes.reference || payoutReference,
-         recipientdetails: String(existing.destination || existing.accountnumber || ''),
-         providerresponse: JSON.stringify(payoutRes.providerResponse),
-         processingstatus: nextStatus,
-@@ -13830,23 +14653,33 @@ async function startServer() {
-       });
-       ownerDashboardCache = null;
-       await writeAuditLog({
--        eventType: 'afriex_withdraw',
-+        eventType: 'paystack_withdraw',
-         actorUserId: req.user!.id,
-         details: {
-           withdrawalId: existing.id,
-           status: nextStatus,
--          afriexReference: payoutRes.afriexReference,
-+          paystackReference: payoutRes.reference || payoutReference,
-           success: payoutRes.success,
-         },
-       });
-+      if (payoutRes.errorCode === 'withdrawals_unavailable') {
-+        return res.status(503).json({
-+          ok: false,
-+          withdrawalId: existing.id,
-+          error: {
-+            code: 'withdrawals_unavailable',
-+            message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
-+          },
-+        });
-+      }
-       return res.json({
-         ok: true,
-         withdrawalId: existing.id,
-         status: nextStatus,
-         payoutResult: payoutRes,
-         message: payoutRes.success
--          ? 'Afriex payout initiated successfully. Status set to processing, awaiting final webhook settlement.'
--          : `Afriex payout API reported failure: ${payoutRes.errorMessage}`,
-+          ? 'Paystack transfer initiated successfully. Status set to processing, awaiting final webhook settlement.'
-+          : `Paystack Transfer API reported failure: ${payoutRes.errorMessage}`,
-       });
-     }
- 
-diff --git a/server/fd53Client.ts b/server/fd53Client.ts
-index 0ff6d58..3c249b8 100644
---- a/server/fd53Client.ts
-+++ b/server/fd53Client.ts
-@@ -462,10 +462,14 @@ export async function callFd53<T = Record<string, unknown>>(
- export async function fd53ListRows(
-   table: string,
-   bearerToken?: string,
--  maxRows = 600
-+  maxRows = 600,
-+  filters?: Record<string, string>
- ): Promise<{ ok: boolean; status: number; items: Fd53Row[]; raw: Record<string, unknown> }> {
-   const tokenKey = bearerToken ? hashKey(bearerToken).slice(0, 16) : 'anon';
--  const baseCacheKey = `${table}::${tokenKey}`;
-+  const filterQuery = filters && Object.keys(filters).length > 0
-+    ? `&${new URLSearchParams(filters).toString()}`
-+    : '';
-+  const baseCacheKey = `${table}::${tokenKey}::${filterQuery}`;
-   const cached = tableCache.get(baseCacheKey);
-   const now = Date.now();
- 
-@@ -493,7 +497,7 @@ export async function fd53ListRows(
-     const maxPages = Math.max(50, Math.ceil(maxRows / pageSize) + 2);
-     while (collected.length < maxRows && pageCount < maxPages) {
-       pageCount++;
--      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}`, {
-+      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}${filterQuery}`, {
-         method: 'GET',
-         bearerToken,
-       });
-
-diff --git a/server/gameBuilderSchema.ts b/server/gameBuilderSchema.ts
-index a140eae..8ba7230 100644
---- a/server/gameBuilderSchema.ts
-+++ b/server/gameBuilderSchema.ts
-@@ -23,6 +23,12 @@ export interface PrizeImageItem {
-   source?: PrizeImageSource | null;
-   caption?: string;
-   isPrimary?: boolean;
-+  /** Image or video. Absent means image (legacy cards). */
-+  mediaType?: 'image' | 'video' | null;
-+  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
-+  mimeType?: string | null;
-+  /** Optional poster image shown before a video is played. */
-+  posterUrl?: string | null;
- }
- 
- export interface PrizeSpec {
-@@ -220,7 +226,7 @@ export function normalizePrizeImages(params: {
-       const url = rawItem.trim();
-       if (!url || seenUrls.has(url)) return;
-       seenUrls.add(url);
--      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0 });
-+      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0, mediaType: 'image', mimeType: null, posterUrl: null });
-       return;
-     }
-     if (typeof rawItem === 'object') {
 @@ -235,6 +241,9 @@ export function normalizePrizeImages(params: {
          source: (obj.source as PrizeImageSource | null) || 'upload',
          caption: obj.caption ? String(obj.caption).trim() : undefined,
@@ -176,7 +8,6 @@ index a140eae..8ba7230 100644
        });
      }
    };
-
 diff --git a/server/migrations/optionAMigration.ts b/server/migrations/optionAMigration.ts
 index 970b08f..4dc2106 100644
 --- a/server/migrations/optionAMigration.ts
@@ -247,7 +78,6 @@ index 970b08f..4dc2106 100644
        });
        if (megaCardRes.ok) {
          const megaRow = unwrapFd53Row((megaCardRes.data?.data as Fd53RawRow) || {});
-
 diff --git a/server/paymentReadiness.ts b/server/paymentReadiness.ts
 index 93d4a7a..eb731c9 100644
 --- a/server/paymentReadiness.ts
@@ -260,7 +90,7 @@ index 93d4a7a..eb731c9 100644
 +} from './paystackPayoutGuard.ts';
  import { getPaymentService, resolvePaymentBackendId, type PaymentBackendId } from './payments/paymentService.ts';
  
- export interface PaymentRailReadinessReport {
+ export interface PaymentProviderStatusItem {
 @@ -30,6 +34,8 @@ export interface PaymentRailReadinessReport {
    paystackReady: boolean;
    depositsEnabled: boolean;
@@ -365,3 +195,695 @@ index 93d4a7a..eb731c9 100644
 +  // Afriex is disabled: it is deliberately not advertised to users.
    return { providers, readiness };
  }
+diff --git a/server/paymentWebhooks.ts b/server/paymentWebhooks.ts
+index 9eec59c..ec5ef6c 100644
+--- a/server/paymentWebhooks.ts
++++ b/server/paymentWebhooks.ts
+@@ -1,5 +1,11 @@
+ import crypto from 'crypto';
+ import { getPaymentService } from './payments/paymentService.ts';
++import { listPaystackBanks } from './paystackBanks.ts';
++import {
++  getPaystackPayoutState,
++  notePaystackPayoutFailure,
++  PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++} from './paystackPayoutGuard.ts';
+ import { writeAuditLog } from './reservationService.ts';
+ 
+ /**
+@@ -326,26 +332,108 @@ export async function processPaystackWebhookEvent(
+   const paymentService = getPaymentService();
+   const event = String(payload.event || '');
+ 
+-  // Paystack Transfer webhook reconciliation (withdrawals routed through Paystack)
++  // Paystack Transfer webhook reconciliation. Every withdrawal uses Paystack Transfers.
+   if (event.toLowerCase().startsWith('transfer.')) {
+     const data = (payload.data && typeof payload.data === 'object' ? payload.data : {}) as Record<string, unknown>;
+     const reference = String(data.reference || data.transfer_code || '').trim();
+     const providerStatus = String(data.status || '').toLowerCase();
+-    const isSuccess = event.toLowerCase() === 'transfer.success' || ['success', 'successful'].includes(providerStatus);
+-    const isFailure = event.toLowerCase() === 'transfer.failed' || event.toLowerCase() === 'transfer.reversed' || ['failed', 'reversed'].includes(providerStatus);
++    const eventLower = event.toLowerCase();
++    const isReversed = eventLower === 'transfer.reversed' || providerStatus === 'reversed';
++    const isSuccess = eventLower === 'transfer.success' || ['success', 'successful'].includes(providerStatus);
++    const isFailure =
++      eventLower === 'transfer.failed' || isReversed || ['failed', 'reversed'].includes(providerStatus);
+     const now = new Date().toISOString();
+ 
++    if (!reference) {
++      return {
++        ok: false,
++        status: 'missing_reference',
++        credited: false,
++        message: 'No reference in Paystack transfer webhook',
++      };
++    }
++
++    const eventKey = `paystack:${eventLower}:${reference}`;
++    if (await paymentService.hasProcessedWebhookEvent(eventKey)) {
++      return {
++        ok: true,
++        status: 'duplicate_event_ignored',
++        credited: false,
++        message: `Paystack ${eventLower} for ${reference} was already processed.`,
++      };
++    }
++
++    let ownerUpdated = false;
++    let intentUpdated = false;
++    let walletUpdated = false;
++    let ledgerReversed = false;
++
++    // Owner payouts: reconcile the owner_withdrawals row by its Paystack reference.
++    try {
++      const ownerWd = await paymentService.findOwnerWithdrawal(reference);
++      if (ownerWd) {
++        const basePatch = {
++          reference,
++          providerresponse: JSON.stringify(payload),
++          updatedat: now,
++        };
++        if (isSuccess) {
++          await paymentService.updateOwnerWithdrawal(ownerWd.id, {
++            ...basePatch,
++            status: 'paid',
++            processingstatus: 'completed',
++            finalsettlementstatus: 'settled',
++          });
++        } else if (isFailure) {
++          await paymentService.updateOwnerWithdrawal(ownerWd.id, {
++            ...basePatch,
++            status: 'failed',
++            processingstatus: isReversed ? 'reversed' : 'failed',
++            finalsettlementstatus: 'failed',
++          });
++        }
++        ownerUpdated = true;
++      }
++    } catch {
++      // Owner reconciliation is best-effort; player reconciliation still runs.
++    }
++
++    // Player payouts: update the intent, the wallet transaction and the NGN ledger.
+     try {
+       const wdIntent = await paymentService.findPaymentIntentByIdOrRef(reference);
+       if (wdIntent && wdIntent.purpose === 'withdraw') {
+         const wdUser = String(wdIntent.userid || '');
+         const wdAmt = Number(wdIntent.canonicalamountngn || 0);
++        let walletTxId = '';
++        if (wdUser) {
++          const ledger = await paymentService.listLedgerEntries(wdUser).catch(() => []);
++          const debit = ledger.find(
++            (l) => l.idempotencykey === `wd_${String(wdIntent.idempotencykey || '')}`
++          );
++          walletTxId = String(debit?.txid || '');
++        }
++
+         if (isSuccess) {
+           await paymentService.updatePaymentIntent(wdIntent.id, { status: 'settled', updatedat: now });
++          if (walletTxId) {
++            await paymentService.patchWalletTransaction(walletTxId, { status: 'completed' });
++            walletUpdated = true;
++          }
+         } else if (isFailure) {
+-          await paymentService.updatePaymentIntent(wdIntent.id, { status: 'failed', updatedat: now });
++          await paymentService.updatePaymentIntent(wdIntent.id, {
++            status: isReversed ? 'reversed' : 'failed',
++            updatedat: now,
++          });
++          if (walletTxId) {
++            await paymentService.patchWalletTransaction(walletTxId, { status: 'failed' });
++            walletUpdated = true;
++          }
+           if (wdUser && wdAmt > 0) {
+-            await paymentService.insertLedgerEntry({
++            // Same key as the immediate-failure reversal, so a later webhook cannot double-credit.
++            const idempotencyKey = wdIntent.idempotencykey
++              ? `rev_wd_${String(wdIntent.idempotencykey)}`
++              : `rev_ps_${reference}`;
++            const reversal = await paymentService.insertLedgerEntry({
+               txid: `rev_${reference}`,
+               userid: wdUser,
+               entrytype: 'withdraw_reversal',
+@@ -354,22 +442,58 @@ export async function processPaystackWebhookEvent(
+               displaycurrency: 'NGN',
+               displayamount: wdAmt,
+               fxrate: 1,
+-              idempotencykey: `rev_ps_${reference}`,
+-              description: `Reversal of failed Paystack transfer ${reference}`,
++              idempotencykey: idempotencyKey,
++              provider: 'paystack',
++              providerreference: reference,
++              description: `Reversal of ${isReversed ? 'reversed' : 'failed'} Paystack transfer ${reference}`,
+               status: 'successful',
+               createdat: now,
+             });
++            ledgerReversed = Boolean(reversal.ok && !reversal.duplicate);
+           }
+         }
++        intentUpdated = true;
+       }
+-    } catch {
+-      // non-fatal
++    } catch (err) {
++      await writeAuditLog({
++        eventType: 'payment_failed',
++        actorUserId: 'paystack_webhook',
++        details: {
++          provider: 'paystack',
++          reference,
++          event,
++          providerStatus,
++          error: err instanceof Error ? err.message : String(err),
++        },
++      }).catch(() => {});
++      return {
++        ok: false,
++        status: 'reconciliation_failed',
++        credited: false,
++        message: `Paystack transfer ${reference} could not be reconciled: ${
++          err instanceof Error ? err.message : String(err)
++        }`,
++      };
+     }
+ 
++    await paymentService.markWebhookEventProcessed(eventKey, 'paystack', reference);
++
+     await writeAuditLog({
+       eventType: isSuccess ? 'payout' : isFailure ? 'payment_failed' : 'withdraw',
+       actorUserId: 'paystack_webhook',
+-      details: { provider: 'paystack', reference, isSuccess, isFailure, event, providerStatus },
++      details: {
++        provider: 'paystack',
++        reference,
++        isSuccess,
++        isFailure,
++        isReversed,
++        event,
++        providerStatus,
++        ownerUpdated,
++        intentUpdated,
++        walletUpdated,
++        ledgerReversed,
++      },
+     }).catch(() => {});
+ 
+     return {
+@@ -379,7 +503,7 @@ export async function processPaystackWebhookEvent(
+       message: isSuccess
+         ? `Paystack transfer ${reference} settled.`
+         : isFailure
+-          ? `Paystack transfer ${reference} failed; funds reversed.`
++          ? `Paystack transfer ${reference} ${isReversed ? 'reversed' : 'failed'}; wallet funds reversed.`
+           : `Paystack transfer webhook (${providerStatus || event}) acknowledged for ${reference}.`,
+     };
+   }
+@@ -897,6 +1021,41 @@ export interface PaystackTransferResult {
+   finalSettlementStatus: 'pending' | 'failed';
+   providerResponse: Record<string, unknown>;
+   errorMessage?: string;
++  errorCode?: 'withdrawals_unavailable';
++}
++
++const PAYSTACK_BANK_ALIASES: Record<string, string> = {
++  gtbank: '058', gtb: '058', guarantytrust: '058', guarantytrustbank: '058',
++  access: '044', accessbank: '044', zenith: '057', zenithbank: '057',
++  uba: '033', unitedbankforafrica: '033', first: '011', firstbank: '011',
++  opay: '999992', palmpay: '999991', moniepoint: '50515', kuda: '50211',
++  wema: '035', wemabank: '035', fidelity: '070', fidelitybank: '070',
++  union: '032', unionbank: '032', sterling: '232', stanbic: '221',
++  stanbicibtc: '221', ecobank: '050', polaris: '076', providus: '101',
++  fcmb: '214', unity: '215', unitybank: '215', heritage: '030',
++  keystone: '082', suntrust: '100', jaiz: '301', citi: '023',
++  globus: '103', parallax: '104', sparkle: '51310', fairmoney: '51318',
++  carbon: '565', rubies: '125', titan: '102', vfd: '566', nownow: '583',
++  pocketapp: '597', safehaven: '50517', premiumtrust: '105',
++  standardchartered: '068', signature: '106', coronation: '559',
++  optimus: '107', lotus: '303', nova: '590', paga: '100002',
++};
++
++function normalizePaystackBankName(value: string): string {
++  return value
++    .toLowerCase()
++    .replace(/\(.*?\)/g, '')
++    .replace(/\b(bank|plc|ltd|limited|nigeria|ng)\b/g, '')
++    .replace(/[^a-z0-9]/g, '');
++}
++
++function resolveBankFromDestination(destination: string): { accountNumber: string; bankName: string } {
++  const raw = destination.trim();
++  const match = raw.match(/^(.*?)[\s,;|/:\-]+(\d{6,20})$/);
++  if (match) {
++    return { bankName: match[1].trim(), accountNumber: match[2] };
++  }
++  return { bankName: '', accountNumber: raw.replace(/\s+/g, '') };
+ }
+ 
+ export async function callPaystackTransferApi(params: PaystackTransferParams): Promise<PaystackTransferResult> {
+@@ -911,8 +1070,66 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
+     };
+   }
+ 
++  const payoutState = getPaystackPayoutState();
++  if (payoutState.blocked) {
++    return {
++      success: false,
++      processingStatus: 'failed',
++      finalSettlementStatus: 'failed',
++      providerResponse: { error: 'paystack_starter_business', detectedAt: payoutState.detectedAt },
++      errorCode: 'withdrawals_unavailable',
++      errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++    };
++  }
++
+   const reference = params.idempotencyKey || params.withdrawalId;
+   const amountKobo = Math.round(params.amountNgn * 100);
++  const { accountNumber, bankName } = resolveBankFromDestination(params.destinationAccount);
++  let bankCode = String(params.bankCode || '').trim();
++
++  if (!/^\d{6,20}$/.test(accountNumber)) {
++    return {
++      success: false,
++      processingStatus: 'failed',
++      finalSettlementStatus: 'failed',
++      providerResponse: { error: 'Invalid account number', destination: params.destinationAccount },
++      errorMessage: 'Enter a valid bank account number. Example: GTBank 0123456789',
++    };
++  }
++
++  if (!/^\d{3,6}$/.test(bankCode)) {
++    const normalizedName = normalizePaystackBankName(bankName);
++    bankCode = PAYSTACK_BANK_ALIASES[normalizedName] || '';
++    if (!bankCode && normalizedName) {
++      try {
++        const { banks } = await listPaystackBanks();
++        const exact = banks.find(
++          (b) => normalizePaystackBankName(b.name) === normalizedName || b.code === bankName
++        );
++        const partial =
++          exact ||
++          banks.find((b) => {
++            const candidate = normalizePaystackBankName(b.name);
++            return candidate.length >= 4 && normalizedName.length >= 4 &&
++              (candidate.includes(normalizedName) || normalizedName.includes(candidate));
++          });
++        bankCode = partial?.code || '';
++      } catch {
++        bankCode = '';
++      }
++    }
++    if (!/^\d{3,6}$/.test(bankCode)) {
++      return {
++        success: false,
++        processingStatus: 'failed',
++        finalSettlementStatus: 'failed',
++        providerResponse: { error: 'Unresolved bank', destination: params.destinationAccount },
++        errorMessage: bankName
++          ? `Could not resolve "${bankName}" to a Paystack bank code. Enter the bank name and account number, e.g. Access Bank 0123456789.`
++          : 'Enter the bank name and account number, e.g. GTBank 0123456789.',
++      };
++    }
++  }
+ 
+   try {
+     // 1. Create transfer recipient
+@@ -926,19 +1143,32 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
+       body: JSON.stringify({
+         type: 'nuban',
+         name: params.accountName || 'Nyvora Recipient',
+-        account_number: params.destinationAccount,
+-        bank_code: params.bankCode,
++        account_number: accountNumber,
++        bank_code: bankCode,
+         currency: 'NGN',
+       }),
+     });
+     const recipientJson = (await recipientRes.json().catch(() => ({}))) as Record<string, unknown>;
+     if (!recipientRes.ok) {
++      const recipientMessage = String(
++        recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`
++      );
++      if (notePaystackPayoutFailure(recipientMessage)) {
++        return {
++          success: false,
++          processingStatus: 'failed',
++          finalSettlementStatus: 'failed',
++          providerResponse: recipientJson,
++          errorCode: 'withdrawals_unavailable',
++          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++        };
++      }
+       return {
+         success: false,
+         processingStatus: 'failed',
+         finalSettlementStatus: 'failed',
+         providerResponse: recipientJson,
+-        errorMessage: String(recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`),
++        errorMessage: recipientMessage,
+       };
+     }
+     const recipientData = (recipientJson.data && typeof recipientJson.data === 'object' ? recipientJson.data : {}) as Record<string, unknown>;
+@@ -974,12 +1204,25 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
+ 
+     const paystackOk = transferRes.ok && (transferJson.status === true || transferJson.status === undefined);
+     if (!paystackOk || transferJson.error) {
++      const transferMessage = String(
++        transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`
++      );
++      if (notePaystackPayoutFailure(transferMessage)) {
++        return {
++          success: false,
++          processingStatus: 'failed',
++          finalSettlementStatus: 'failed',
++          providerResponse: transferJson,
++          errorCode: 'withdrawals_unavailable',
++          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++        };
++      }
+       return {
+         success: false,
+         processingStatus: 'failed',
+         finalSettlementStatus: 'failed',
+         providerResponse: transferJson,
+-        errorMessage: String(transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`),
++        errorMessage: transferMessage,
+       };
+     }
+ 
+diff --git a/server/paystackBanks.ts b/server/paystackBanks.ts
+new file mode 100644
+index 0000000..59a0d55
+--- /dev/null
++++ b/server/paystackBanks.ts
+@@ -0,0 +1,124 @@
++export interface PaystackBankOption {
++  code: string;
++  name: string;
++}
++
++interface BankCache {
++  banks: PaystackBankOption[];
++  fetchedAtMs: number;
++}
++
++/** Supported Nigerian banks change rarely; keep the list warm for 12 hours. */
++const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
++const REQUEST_TIMEOUT_MS = 10_000;
++
++let cache: BankCache | null = null;
++let inflight: Promise<PaystackBankOption[]> | null = null;
++
++function getSecretKey(): string {
++  return (process.env.PAYSTACK_SECRET_KEY || '').trim();
++}
++
++async function fetchBankPage(secretKey: string, page: number): Promise<Array<Record<string, unknown>>> {
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
++  try {
++    const res = await fetch(
++      `https://api.paystack.co/bank?country=nigeria&currency=NGN&per_page=100&use_cursor=false&page=${page}`,
++      {
++        headers: {
++          Authorization: `Bearer ${secretKey}`,
++          Accept: 'application/json',
++        },
++        signal: controller.signal,
++      }
++    );
++    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
++    if (!res.ok) {
++      throw new Error(String(json.message || `Paystack bank list request failed (HTTP ${res.status})`));
++    }
++    return Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : [];
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++async function fetchNigerianBanks(): Promise<PaystackBankOption[]> {
++  const secretKey = getSecretKey();
++  if (!secretKey) {
++    throw new Error('PAYSTACK_SECRET_KEY is not configured.');
++  }
++
++  const seen = new Set<string>();
++  const banks: PaystackBankOption[] = [];
++  for (let page = 1; page <= 5; page += 1) {
++    const rows = await fetchBankPage(secretKey, page);
++    for (const row of rows) {
++      if (row.active === false) continue;
++      const code = String(row.code || '').trim();
++      const name = String(row.name || '').trim();
++      if (!code || !name || seen.has(code)) continue;
++      seen.add(code);
++      banks.push({ code, name });
++    }
++    if (rows.length < 100) break;
++  }
++
++  if (banks.length === 0) {
++    throw new Error('Paystack returned no supported Nigerian banks.');
++  }
++  banks.sort((a, b) => a.name.localeCompare(b.name));
++  return banks;
++}
++
++/**
++ * Returns the Paystack-supported Nigerian banks, served from a 12-hour cache.
++ * Stale data is preferred over an empty dropdown when Paystack is unreachable.
++ */
++export async function listPaystackBanks(
++  options: { forceRefresh?: boolean } = {}
++): Promise<{ banks: PaystackBankOption[]; fetchedAt: string; stale: boolean }> {
++  const forceRefresh = options.forceRefresh === true;
++  if (!forceRefresh && cache && Date.now() - cache.fetchedAtMs < CACHE_TTL_MS) {
++    return {
++      banks: cache.banks,
++      fetchedAt: new Date(cache.fetchedAtMs).toISOString(),
++      stale: false,
++    };
++  }
++
++  if (!inflight) {
++    inflight = fetchNigerianBanks()
++      .then((banks) => {
++        cache = { banks, fetchedAtMs: Date.now() };
++        return banks;
++      })
++      .finally(() => {
++        inflight = null;
++      });
++  }
++
++  try {
++    const banks = await inflight;
++    return {
++      banks,
++      fetchedAt: new Date(cache?.fetchedAtMs || Date.now()).toISOString(),
++      stale: false,
++    };
++  } catch (err) {
++    if (cache) {
++      return {
++        banks: cache.banks,
++        fetchedAt: new Date(cache.fetchedAtMs).toISOString(),
++        stale: true,
++      };
++    }
++    throw err;
++  }
++}
++
++/** Test-only helper; resets the in-process cache. */
++export function resetPaystackBankCacheForTests(): void {
++  cache = null;
++  inflight = null;
++}
+diff --git a/server/paystackPayoutGuard.ts b/server/paystackPayoutGuard.ts
+new file mode 100644
+index 0000000..836f149
+--- /dev/null
++++ b/server/paystackPayoutGuard.ts
+@@ -0,0 +1,181 @@
++import fs from 'node:fs';
++import path from 'node:path';
++
++/**
++ * Shown to users instead of Paystack's raw
++ * "You cannot initiate third party payouts as a starter business."
++ */
++export const PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE =
++  'Withdrawals will be available after our payment account is upgraded.';
++
++const PROBE_TIMEOUT_MS = 8_000;
++const PROBE_TTL_MS = 12 * 60 * 60 * 1000;
++const BLOCK_RECHECK_MS = 24 * 60 * 60 * 1000;
++
++interface PayoutGuardState {
++  blocked: boolean;
++  detectedAt: string | null;
++  lastProbeAtMs: number;
++}
++
++function resolveStateFile(): string {
++  const dir = (process.env.NYVORA_STATE_DIR || path.join(process.cwd(), '.nyvora-state')).trim();
++  return path.join(dir, 'paystack-payout-state.json');
++}
++
++let stateFile = resolveStateFile();
++let state: PayoutGuardState = readState();
++let inflightProbe: Promise<PayoutGuardState> | null = null;
++
++function readState(): PayoutGuardState {
++  try {
++    const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
++    return {
++      blocked: raw.blocked === true,
++      detectedAt: typeof raw.detectedAt === 'string' ? raw.detectedAt : null,
++      lastProbeAtMs: Number(raw.lastProbeAtMs) || 0,
++    };
++  } catch {
++    return { blocked: false, detectedAt: null, lastProbeAtMs: 0 };
++  }
++}
++
++function persistState(): void {
++  try {
++    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
++    fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
++  } catch {
++    // Persistence is best-effort; in-memory state still protects this process.
++  }
++}
++
++export function isPaystackStarterBusinessMessage(message: unknown): boolean {
++  const text = String(message ?? '').toLowerCase();
++  return (
++    text.includes('starter business') ||
++    text.includes('third party payout') ||
++    text.includes('third-party payout')
++  );
++}
++
++/** Records a Starter Business restriction reported by Paystack. */
++export function notePaystackPayoutFailure(message: unknown): boolean {
++  if (!isPaystackStarterBusinessMessage(message)) return false;
++  if (!state.blocked) {
++    state = { ...state, blocked: true, detectedAt: new Date().toISOString() };
++    persistState();
++  }
++  return true;
++}
++
++export function getPaystackPayoutState(): {
++  blocked: boolean;
++  detectedAt: string | null;
++} {
++  if (!state.blocked) return { blocked: false, detectedAt: null };
++  const detectedAtMs = state.detectedAt ? Date.parse(state.detectedAt) : 0;
++  if (detectedAtMs && Date.now() - detectedAtMs > BLOCK_RECHECK_MS) {
++    return { blocked: false, detectedAt: state.detectedAt };
++  }
++  return { blocked: true, detectedAt: state.detectedAt };
++}
++
++function setBlocked(blocked: boolean): void {
++  state = {
++    ...state,
++    blocked,
++    detectedAt: blocked ? new Date().toISOString() : null,
++    lastProbeAtMs: Date.now(),
++  };
++  persistState();
++}
++
++/**
++ * Paystack exposes no read-only business-type endpoint, so payout capability is
++ * probed with a transfer request addressed to a placeholder recipient. That
++ * never moves money: Starter businesses are rejected during request validation,
++ * and registered businesses reject the unknown recipient.
++ */
++async function probePayoutCapability(): Promise<PayoutGuardState> {
++  const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
++  if (!secretKey) return state;
++
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
++  try {
++    const res = await fetch('https://api.paystack.co/transfer', {
++      method: 'POST',
++      headers: {
++        Authorization: `Bearer ${secretKey}`,
++        'Content-Type': 'application/json',
++        Accept: 'application/json',
++      },
++      body: JSON.stringify({
++        source: 'balance',
++        amount: 100,
++        recipient: 'RCP_nyvora_capability_probe',
++        reason: 'Nyvora payout capability check',
++        reference: `probe_${Date.now()}`,
++      }),
++      signal: controller.signal,
++    });
++    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
++    const message = String(json.message || '');
++
++    if (isPaystackStarterBusinessMessage(message)) {
++      setBlocked(true);
++    } else if (!res.ok && message) {
++      // Any other validation error means transfers are available to this business.
++      setBlocked(false);
++    } else {
++      state = { ...state, lastProbeAtMs: Date.now() };
++      persistState();
++    }
++  } catch {
++    // Network failure: keep the current state and back off before probing again.
++    state = { ...state, lastProbeAtMs: Date.now() };
++    persistState();
++  } finally {
++    clearTimeout(timer);
++  }
++  return state;
++}
++
++export async function checkPaystackPayoutCapability(options: { force?: boolean } = {}): Promise<{
++  blocked: boolean;
++  message: string | null;
++  detectedAt: string | null;
++}> {
++  const current = getPaystackPayoutState();
++  const needsProbe =
++    options.force === true ||
++    (!current.blocked && Date.now() - state.lastProbeAtMs > PROBE_TTL_MS) ||
++    (current.blocked && current.detectedAt
++      ? Date.now() - Date.parse(current.detectedAt) > BLOCK_RECHECK_MS
++      : false);
++
++  if (needsProbe) {
++    if (!inflightProbe) {
++      inflightProbe = probePayoutCapability().finally(() => {
++        inflightProbe = null;
++      });
++    }
++    await inflightProbe;
++  }
++
++  const finalState = getPaystackPayoutState();
++  return {
++    blocked: finalState.blocked,
++    message: finalState.blocked ? PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE : null,
++    detectedAt: finalState.detectedAt,
++  };
++}
++
++/** Test-only helpers. */
++export function resetPaystackPayoutGuardForTests(options?: { stateDir?: string }): void {
++  stateFile = options?.stateDir
++    ? path.join(options.stateDir, 'paystack-payout-state.json')
++    : resolveStateFile();
++  state = { blocked: false, detectedAt: null, lastProbeAtMs: 0 };
++  inflightProbe = null;
++}
