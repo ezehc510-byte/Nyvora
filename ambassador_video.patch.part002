@@ -1,120 +1,3 @@
-@@ -11374,7 +11628,7 @@ async function startServer() {
-             activeReservations,
-             configMap,
-             loc.countryCode,
--            true,
-+            canViewCardFinancialShares(req.user),
-             { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
-           )
-         )
-@@ -11399,7 +11653,8 @@ async function startServer() {
-         req.body as FutureGameConfigInput,
-         req.user!.id,
-         loc.currencyCode,
--        req.bearerToken
-+        req.bearerToken,
-+        canViewCardFinancialShares(req.user)
-       );
-       if (!result.ok) return res.status(result.status).json(result.data);
-       await writeAuditLog({
-@@ -11723,13 +11978,13 @@ async function startServer() {
-         [],
-         configMap,
-         loc.countryCode,
--        true,
-+        canViewCardFinancialShares(req.user),
-         {
-           prizeLibrary: prizeLibRes?.ok ? prizeLibRes.items : undefined,
-           prizeImages: prizeImgRes?.ok ? prizeImgRes.items : undefined,
-         }
-       );
--      broadcastAll('card:updated', { cardId, card });
-+      broadcastAll('card:updated', { cardId, card: stripCardShareFields(card) });
-       return res.json({ ok: true, card });
-     } catch (err) {
-       console.error('[PATCH /api/v1/owner/cards/:cardId]', err);
-@@ -11793,7 +12048,8 @@ async function startServer() {
-         },
-         req.user!.id,
-         loc.currencyCode,
--        req.bearerToken
-+        req.bearerToken,
-+        canViewCardFinancialShares(req.user)
-       );
-       if (!dupResult.ok) return res.status(dupResult.status).json(dupResult.data);
-       await writeAuditLog({
-@@ -11924,6 +12180,7 @@ async function startServer() {
-       const viewerIsOwner = req.user!.role === 'owner';
-       const viewerPerms = new Set<StaffPermission>(req.user!.permissions || []);
-       const canSee = (perm: StaffPermission) => viewerIsOwner || viewerPerms.has(perm);
-+      const canManageStaff = canSee('manage_staff');
-       const cacheKey = `${req.user!.id}:${req.user!.role}:${loc.currencyCode}:${loc.countryCode}`;
- 
-       if (!forceRefresh && ownerDashboardCache && ownerDashboardCache.key === cacheKey && ownerDashboardCache.expiresAtMs > Date.now()) {
-@@ -11976,6 +12233,7 @@ async function startServer() {
-           prizeImagesRes,
-           announcementsRes,
-           staffMembersRes,
-+          staffInvitationsRes,
-         ] = await Promise.all([
-           getOrInitPlatformConfig(),
-           fxPromise,
-@@ -12012,6 +12270,7 @@ async function startServer() {
-           fd53ListRows('prize_images', undefined, 20000).catch(() => emptyRes),
-           fd53ListRows('announcements', undefined, 200).catch(() => emptyRes),
-           viewerIsOwner ? fd53ListRows('staff_members', undefined, 500).catch(() => emptyRes) : Promise.resolve(emptyRes),
-+          canManageStaff ? fd53ListRows('staff_invitations', undefined, 500).catch(() => emptyRes) : Promise.resolve(emptyRes),
-         ]);
- 
-     const todayStr = new Date().toISOString().slice(0, 10);
-@@ -12484,7 +12743,7 @@ async function startServer() {
-           activeReservations,
-           configMap,
-           loc.countryCode,
--          true,
-+          canViewCardFinancialShares(req.user),
-           { omitSlots: true, skipSecretEnsure: true, prizeLibrary: prizesRes.items, prizeImages: prizeImagesRes.items }
-         )
-       )
-@@ -12557,6 +12816,12 @@ async function startServer() {
-           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-       : [];
- 
-+    const staffInvitationsList = canManageStaff && staffInvitationsRes.ok
-+      ? staffInvitationsRes.items
-+          .map((row) => sanitizeStaffInvitationRow(row))
-+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-+      : [];
-+
-     const payload: Record<string, unknown> = {
-       ok: true,
-       viewerRole: req.user!.role,
-@@ -12616,6 +12881,7 @@ async function startServer() {
-       ownerMessages: canSee('manage_users') ? ownerMessages : [],
-       announcements: canSee('manage_announcements') ? announcementsList : [],
-       staffMembers: viewerIsOwner ? staffMembersList : [],
-+      staffInvitations: canManageStaff ? staffInvitationsList : [],
-       gameTypes,
-       workModules: canSee('manage_modules') ? workModules : [],
-       workModuleRecords: canSee('manage_modules') ? workModuleRecords : [],
-@@ -12707,7 +12973,7 @@ async function startServer() {
-   });
- 
-   // Owner-Only Staff & Workers Management Endpoints (Strict requireOwner)
--  app.get('/api/v1/owner/staff', requireAuth, requireOwner, async (_req, res) => {
-+  app.get('/api/v1/owner/staff', requireAuth, requireStaffPermission('manage_staff'), async (_req, res) => {
-     await ensureNyvoraTablesOnFd53();
-     const staffRes = await fd53ListRows('staff_members', undefined, 500);
-     if (!staffRes.ok) {
-@@ -12726,7 +12992,7 @@ async function startServer() {
-     });
-   });
- 
--  app.post('/api/v1/owner/staff', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
-+  app.post('/api/v1/owner/staff', requireAuth, requireStaffPermission('manage_staff'), async (req: AuthedRequest, res) => {
-     try {
-       await ensureNyvoraTablesOnFd53();
-       const email = String(req.body?.email || '').trim().toLowerCase();
 @@ -12811,6 +13077,551 @@ async function startServer() {
      }
    });
@@ -667,3 +550,171 @@
    app.patch('/api/v1/owner/staff/:staffId', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
      try {
        await ensureNyvoraTablesOnFd53();
+@@ -13676,7 +14487,7 @@ async function startServer() {
+     return res.json({ ok: true, submissions: mySubmissions });
+   });
+ 
+-  // Owner Withdrawals Endpoints (PaymentService + Afriex payout readiness gated)
++  // Owner Withdrawals Endpoints (PaymentService + Paystack Transfers readiness gated)
+   app.get('/api/v1/owner/withdrawals', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
+     const cfg = await getOrInitPlatformConfig();
+     const paymentService = getPaymentService();
+@@ -13702,7 +14513,7 @@ async function startServer() {
+           code: 'payment_integration_disabled',
+           message:
+             readiness.readinessIssues[0] ||
+-            'Owner payouts are disabled until Afriex keys and server ledger are active.',
++            'Owner payouts are disabled until Paystack keys, transfers and the server ledger are active.',
+           readinessIssues: readiness.readinessIssues,
+         },
+       });
+@@ -13788,7 +14599,7 @@ async function startServer() {
+         ok: false,
+         error: {
+           code: 'settlement_required',
+-          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from Afriex webhook.',
++          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from a Paystack transfer webhook.',
+         },
+       });
+     }
+@@ -13802,26 +14613,38 @@ async function startServer() {
+             code: 'payment_integration_disabled',
+             message:
+               readiness.readinessIssues[0] ||
+-              'Real-money payouts are disabled until Afriex keys and server ledger are active.',
++              'Real-money payouts are disabled until Paystack keys, transfers and the server ledger are active.',
+             readinessIssues: readiness.readinessIssues,
+           },
+         });
+       }
+ 
+-      // Call Afriex's real transaction/payout API
+-      const payoutRes = await callAfriexPayoutApi({
+-        withdrawalId: String(existing.withdrawalid || existing.id),
++      const payoutReference = String(existing.reference || existing.withdrawalid || existing.id);
++      if (String(existing.bankcode || '').startsWith('crypto:')) {
++        return res.status(400).json({
++          ok: false,
++          error: {
++            code: 'unsupported_payout_rail',
++            message: 'Crypto payouts are not supported. Use a Nigerian bank account for Paystack Transfers.',
++          },
++        });
++      }
++
++      // All withdrawals route through Paystack Transfers. Afriex payouts are disabled.
++      const payoutRes = await callPaystackTransferApi({
++        withdrawalId: payoutReference,
+         amountNgn: Number(existing.amountngn || 0),
+-        destinationAccount: String(existing.destination || existing.accountnumber || ''),
+-        bankCode: String(existing.bankcode || 'NG'),
++        destinationAccount: String(existing.accountnumber || existing.destination || ''),
++        bankCode: String(existing.bankcode || ''),
+         accountName: String(existing.accountname || 'Owner'),
++        idempotencyKey: payoutReference,
+         userId: String(existing.userid || ''),
+       });
+ 
+       const nextStatus = payoutRes.processingStatus; // 'processing' or 'failed'
+       await paymentService.updateOwnerWithdrawal(existing.id, {
+         status: nextStatus,
+-        afriexreference: payoutRes.afriexReference || null,
++        reference: payoutRes.reference || payoutReference,
+         recipientdetails: String(existing.destination || existing.accountnumber || ''),
+         providerresponse: JSON.stringify(payoutRes.providerResponse),
+         processingstatus: nextStatus,
+@@ -13830,23 +14653,33 @@ async function startServer() {
+       });
+       ownerDashboardCache = null;
+       await writeAuditLog({
+-        eventType: 'afriex_withdraw',
++        eventType: 'paystack_withdraw',
+         actorUserId: req.user!.id,
+         details: {
+           withdrawalId: existing.id,
+           status: nextStatus,
+-          afriexReference: payoutRes.afriexReference,
++          paystackReference: payoutRes.reference || payoutReference,
+           success: payoutRes.success,
+         },
+       });
++      if (payoutRes.errorCode === 'withdrawals_unavailable') {
++        return res.status(503).json({
++          ok: false,
++          withdrawalId: existing.id,
++          error: {
++            code: 'withdrawals_unavailable',
++            message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++          },
++        });
++      }
+       return res.json({
+         ok: true,
+         withdrawalId: existing.id,
+         status: nextStatus,
+         payoutResult: payoutRes,
+         message: payoutRes.success
+-          ? 'Afriex payout initiated successfully. Status set to processing, awaiting final webhook settlement.'
+-          : `Afriex payout API reported failure: ${payoutRes.errorMessage}`,
++          ? 'Paystack transfer initiated successfully. Status set to processing, awaiting final webhook settlement.'
++          : `Paystack Transfer API reported failure: ${payoutRes.errorMessage}`,
+       });
+     }
+ 
+diff --git a/server/fd53Client.ts b/server/fd53Client.ts
+index 0ff6d58..3c249b8 100644
+--- a/server/fd53Client.ts
++++ b/server/fd53Client.ts
+@@ -462,10 +462,14 @@ export async function callFd53<T = Record<string, unknown>>(
+ export async function fd53ListRows(
+   table: string,
+   bearerToken?: string,
+-  maxRows = 600
++  maxRows = 600,
++  filters?: Record<string, string>
+ ): Promise<{ ok: boolean; status: number; items: Fd53Row[]; raw: Record<string, unknown> }> {
+   const tokenKey = bearerToken ? hashKey(bearerToken).slice(0, 16) : 'anon';
+-  const baseCacheKey = `${table}::${tokenKey}`;
++  const filterQuery = filters && Object.keys(filters).length > 0
++    ? `&${new URLSearchParams(filters).toString()}`
++    : '';
++  const baseCacheKey = `${table}::${tokenKey}::${filterQuery}`;
+   const cached = tableCache.get(baseCacheKey);
+   const now = Date.now();
+ 
+@@ -493,7 +497,7 @@ export async function fd53ListRows(
+     const maxPages = Math.max(50, Math.ceil(maxRows / pageSize) + 2);
+     while (collected.length < maxRows && maxPages) {
+       pageCount++;
+-      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}`, {
++      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}${filterQuery}`, {
+         method: 'GET',
+         bearerToken,
+       });
+ 
+diff --git a/server/gameBuilderSchema.ts b/server/gameBuilderSchema.ts
+index a140eae..8ba7230 100644
+--- a/server/gameBuilderSchema.ts
++++ b/server/gameBuilderSchema.ts
+@@ -23,6 +23,12 @@ export interface PrizeImageItem {
+   source?: PrizeImageSource | null;
+   caption?: string;
+   isPrimary?: boolean;
++  /** Image or video. Absent means image (legacy cards). */
++  mediaType?: 'image' | 'video' | null;
++  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
++  mimeType?: string | null;
++  /** Optional poster image shown before a video is played. */
++  posterUrl?: string | null;
+ }
+ 
+ export interface PrizeSpec {
+@@ -220,7 +226,7 @@ export function normalizePrizeImages(params: {
+       const url = rawItem.trim();
+       if (!url || seenUrls.has(url)) return;
+       seenUrls.add(url);
+-      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0 });
++      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0, mediaType: 'image', mimeType: null, posterUrl: null });
+       return;
+     }
+     if (typeof rawItem === 'object') {
