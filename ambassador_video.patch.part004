@@ -1,244 +1,855 @@
-@@ -354,22 +442,58 @@ export async function processPaystackWebhookEvent(
-               displaycurrency: 'NGN',
-               displayamount: wdAmt,
-               fxrate: 1,
--              idempotencykey: `rev_ps_${reference}`,
--              description: `Reversal of failed Paystack transfer ${reference}`,
-+              idempotencykey: idempotencyKey,
-+              provider: 'paystack',
-+              providerreference: reference,
-+              description: `Reversal of ${isReversed ? 'reversed' : 'failed'} Paystack transfer ${reference}`,
-               status: 'successful',
-               createdat: now,
-             });
-+            ledgerReversed = Boolean(reversal.ok && !reversal.duplicate);
-           }
-         }
-+        intentUpdated = true;
-       }
--    } catch {
--      // non-fatal
-+    } catch (err) {
-+      await writeAuditLog({
-+        eventType: 'payment_failed',
-+        actorUserId: 'paystack_webhook',
-+        details: {
-+          provider: 'paystack',
-+          reference,
-+          event,
-+          providerStatus,
-+          error: err instanceof Error ? err.message : String(err),
-+        },
-+      }).catch(() => {});
-+      return {
-+        ok: false,
-+        status: 'reconciliation_failed',
-+        credited: false,
-+        message: `Paystack transfer ${reference} could not be reconciled: ${
-+          err instanceof Error ? err.message : String(err)
-+        }`,
-+      };
-     }
- 
-+    await paymentService.markWebhookEventProcessed(eventKey, 'paystack', reference);
-+
-     await writeAuditLog({
-       eventType: isSuccess ? 'payout' : isFailure ? 'payment_failed' : 'withdraw',
-       actorUserId: 'paystack_webhook',
--      details: { provider: 'paystack', reference, isSuccess, isFailure, event, providerStatus },
-+      details: {
-+        provider: 'paystack',
-+        reference,
-+        isSuccess,
-+        isFailure,
-+        isReversed,
-+        event,
-+        providerStatus,
-+        ownerUpdated,
-+        intentUpdated,
-+        walletUpdated,
-+        ledgerReversed,
-+      },
-     }).catch(() => {});
- 
-     return {
-@@ -379,7 +503,7 @@ export async function processPaystackWebhookEvent(
-       message: isSuccess
-         ? `Paystack transfer ${reference} settled.`
-         : isFailure
--          ? `Paystack transfer ${reference} failed; funds reversed.`
-+          ? `Paystack transfer ${reference} ${isReversed ? 'reversed' : 'failed'}; wallet funds reversed.`
-           : `Paystack transfer webhook (${providerStatus || event}) acknowledged for ${reference}.`,
-     };
-   }
-@@ -897,6 +1021,41 @@ export interface PaystackTransferResult {
-   finalSettlementStatus: 'pending' | 'failed';
-   providerResponse: Record<string, unknown>;
-   errorMessage?: string;
-+  errorCode?: 'withdrawals_unavailable';
-+}
-+
-+const PAYSTACK_BANK_ALIASES: Record<string, string> = {
-+  gtbank: '058', gtb: '058', guarantytrust: '058', guarantytrustbank: '058',
-+  access: '044', accessbank: '044', zenith: '057', zenithbank: '057',
-+  uba: '033', unitedbankforafrica: '033', first: '011', firstbank: '011',
-+  opay: '999992', palmpay: '999991', moniepoint: '50515', kuda: '50211',
-+  wema: '035', wemabank: '035', fidelity: '070', fidelitybank: '070',
-+  union: '032', unionbank: '032', sterling: '232', stanbic: '221',
-+  stanbicibtc: '221', ecobank: '050', polaris: '076', providus: '101',
-+  fcmb: '214', unity: '215', unitybank: '215', heritage: '030',
-+  keystone: '082', suntrust: '100', jaiz: '301', citi: '023',
-+  globus: '103', parallax: '104', sparkle: '51310', fairmoney: '51318',
-+  carbon: '565', rubies: '125', titan: '102', vfd: '566', nownow: '583',
-+  pocketapp: '597', safehaven: '50517', premiumtrust: '105',
-+  standardchartered: '068', signature: '106', coronation: '559',
-+  optimus: '107', lotus: '303', nova: '590', paga: '100002',
-+};
-+
-+function normalizePaystackBankName(value: string): string {
-+  return value
-+    .toLowerCase()
-+    .replace(/\(.*?\)/g, '')
-+    .replace(/\b(bank|plc|ltd|limited|nigeria|ng)\b/g, '')
-+    .replace(/[^a-z0-9]/g, '');
-+}
-+
-+function resolveBankFromDestination(destination: string): { accountNumber: string; bankName: string } {
-+  const raw = destination.trim();
-+  const match = raw.match(/^(.*?)[\s,;|/:\-]+(\d{6,20})$/);
-+  if (match) {
-+    return { bankName: match[1].trim(), accountNumber: match[2] };
-+  }
-+  return { bankName: '', accountNumber: raw.replace(/\s+/g, '') };
+diff --git a/server/prizeImageService.ts b/server/prizeImageService.ts
+index 54f0bbf..6c1af32 100644
+--- a/server/prizeImageService.ts
++++ b/server/prizeImageService.ts
+@@ -20,7 +20,17 @@ export interface StoredPrizeImage {
  }
  
- export async function callPaystackTransferApi(params: PaystackTransferParams): Promise<PaystackTransferResult> {
-@@ -911,8 +1070,66 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
+ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
++const MAX_VIDEO_UPLOAD_BYTES = 15 * 1024 * 1024;
++const ALLOWED_MIME_TYPES = new Set([
++  'image/png',
++  'image/jpeg',
++  'image/jpg',
++  'image/webp',
++  'video/mp4',
++  'video/webm',
++  'video/quicktime',
++  'video/ogg',
++]);
+ const UPLOADS_PRIZES_DIR = path.resolve(process.cwd(), 'uploads', 'prizes');
+ const memoryImageCache = new Map<string, StoredPrizeImage>();
+ 
+@@ -31,15 +41,24 @@ function ensureUploadsDir() {
+ }
+ 
+ function extForMime(mimeType: string): string {
+-  if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') return 'jpg';
+-  if (mimeType === 'image/webp') return 'webp';
++  const m = String(mimeType || '').trim().toLowerCase();
++  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
++  if (m === 'image/webp') return 'webp';
++  if (m === 'video/mp4') return 'mp4';
++  if (m === 'video/webm') return 'webm';
++  if (m === 'video/quicktime') return 'mov';
++  if (m === 'video/ogg') return 'ogg';
+   return 'png';
+ }
+ 
+ function mimeForExt(ext: string): string {
+-  const lower = ext.toLowerCase();
++  const lower = String(ext || '').trim().toLowerCase();
+   if (lower === 'jpg' || lower === 'jpeg') return 'image/jpeg';
+   if (lower === 'webp') return 'image/webp';
++  if (lower === 'mp4') return 'video/mp4';
++  if (lower === 'webm') return 'video/webm';
++  if (lower === 'mov') return 'video/quicktime';
++  if (lower === 'ogg') return 'video/ogg';
+   return 'image/png';
+ }
+ 
+@@ -314,7 +333,7 @@ export function collectBrokenPrizeImageIds(rows: Array<Record<string, unknown>>)
+     // If memory or disk already has the bytes, it is valid even if DB was compact
+     if (memoryImageCache.has(imgId)) continue;
+     let hasDiskFile = false;
+-    for (const ext of ['png', 'jpg', 'webp']) {
++    for (const ext of ['png', 'jpg', 'webp', 'mp4', 'webm', 'mov', 'ogg']) {
+       if (fs.existsSync(path.join(UPLOADS_PRIZES_DIR, `${imgId}.${ext}`))) {
+         hasDiskFile = true;
+         break;
+@@ -404,7 +423,10 @@ async function persistPrizeImageRecord(params: {
+   };
+ 
+   const now = new Date().toISOString();
+-  const dataUrl = `data:${params.mimeType};base64,${params.buffer.toString('base64')}`;
++  const isVideo = String(params.mimeType || '').toLowerCase().startsWith('video/');
++  // Videos larger than 2.5 MB are stored on disk only (like ad media) to respect FD53 payload limits.
++  const diskOnly = isVideo && params.buffer.length > 2_500_000;
++  const dataUrl = diskOnly ? '' : `data:${params.mimeType};base64,${params.buffer.toString('base64')}`;
+   const stored: StoredPrizeImage = {
+     imageId: params.imageId,
+     cardId: params.cardId,
+@@ -422,7 +444,7 @@ async function persistPrizeImageRecord(params: {
+   let storedDataUrl = dataUrl;
+   let storedPrompt = params.prompt;
+ 
+-  if (dataUrl.length > 120_000) {
++  if (!diskOnly && dataUrl.length > 120_000) {
+     const chunks: string[] = [];
+     for (let offset = 0; offset < dataUrl.length; offset += CHUNK_SIZE) {
+       chunks.push(dataUrl.slice(offset, offset + CHUNK_SIZE));
+@@ -501,6 +523,7 @@ export async function uploadManualPrizeImage(params: {
+   imageId: string;
+   imageUrl: string;
+   mimeType: string;
++  mediaType?: 'image' | 'video';
+   source: 'upload';
+   fallbackPlaceholder: false;
+ } | { ok: false; code: string; status?: number; message: string }> {
+@@ -510,14 +533,14 @@ export async function uploadManualPrizeImage(params: {
+ 
+   if (params.dataUrl && params.dataUrl.trim()) {
+     const trimmed = params.dataUrl.trim();
+-    const match = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i);
++    const match = trimmed.match(/^data:((?:image|video)\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/i);
+     if (!match) {
+       const mimePreview = trimmed.match(/^data:([^;,]+)/i)?.[1] || 'unknown';
+       return {
+         ok: false,
+-        code: 'invalid_image_format',
++        code: 'invalid_media_format',
+         status: 400,
+-        message: `Unsupported image format (${mimePreview}). Upload must be a valid PNG, JPEG, or WebP image.`,
++        message: `Unsupported media format (${mimePreview}). Upload must be a valid image or video.`,
+       };
+     }
+     mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+@@ -578,12 +601,16 @@ export async function uploadManualPrizeImage(params: {
      };
    }
  
-+  const payoutState = getPaystackPayoutState();
-+  if (payoutState.blocked) {
-+    return {
-+      success: false,
-+      processingStatus: 'failed',
-+      finalSettlementStatus: 'failed',
-+      providerResponse: { error: 'paystack_starter_business', detectedAt: payoutState.detectedAt },
-+      errorCode: 'withdrawals_unavailable',
-+      errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
-+    };
-+  }
-+
-   const reference = params.idempotencyKey || params.withdrawalId;
-   const amountKobo = Math.round(params.amountNgn * 100);
-+  const { accountNumber, bankName } = resolveBankFromDestination(params.destinationAccount);
-+  let bankCode = String(params.bankCode || '').trim();
-+
-+  if (!/^\d{6,20}$/.test(accountNumber)) {
-+    return {
-+      success: false,
-+      processingStatus: 'failed',
-+      finalSettlementStatus: 'failed',
-+      providerResponse: { error: 'Invalid account number', destination: params.destinationAccount },
-+      errorMessage: 'Enter a valid bank account number. Example: GTBank 0123456789',
-+    };
-+  }
-+
-+  if (!/^\d{3,6}$/.test(bankCode)) {
-+    const normalizedName = normalizePaystackBankName(bankName);
-+    bankCode = PAYSTACK_BANK_ALIASES[normalizedName] || '';
-+    if (!bankCode && normalizedName) {
-+      try {
-+        const { banks } = await listPaystackBanks();
-+        const exact = banks.find(
-+          (b) => normalizePaystackBankName(b.name) === normalizedName || b.code === bankName
-+        );
-+        const partial =
-+          exact ||
-+          banks.find((b) => {
-+            const candidate = normalizePaystackBankName(b.name);
-+            return candidate.length >= 4 && normalizedName.length >= 4 &&
-+              (candidate.includes(normalizedName) || normalizedName.includes(candidate));
-+          });
-+        bankCode = partial?.code || '';
-+      } catch {
-+        bankCode = '';
-+      }
-+    }
-+    if (!/^\d{3,6}$/.test(bankCode)) {
-+      return {
-+        success: false,
-+        processingStatus: 'failed',
-+        finalSettlementStatus: 'failed',
-+        providerResponse: { error: 'Unresolved bank', destination: params.destinationAccount },
-+        errorMessage: bankName
-+          ? `Could not resolve "${bankName}" to a Paystack bank code. Enter the bank name and account number, e.g. Access Bank 0123456789.`
-+          : 'Enter the bank name and account number, e.g. GTBank 0123456789.',
-+      };
-+    }
-+  }
+-  if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
++  const isVideoMime = String(mimeType || '').toLowerCase().startsWith('video/');
++  const maxBytes = isVideoMime ? MAX_VIDEO_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
++  if (buffer.length === 0 || buffer.length > maxBytes) {
+     return {
+       ok: false,
+-      code: 'image_too_large',
++      code: 'media_too_large',
+       status: 413,
+-      message: 'Prize image must be non-empty and under 5 MB.',
++      message: isVideoMime
++        ? 'Prize video must be non-empty and under 15 MB.'
++        : 'Prize image must be non-empty and under 5 MB.',
+     };
+   }
  
-   try {
-     // 1. Create transfer recipient
-@@ -926,19 +1143,32 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
-       body: JSON.stringify({
-         type: 'nuban',
-         name: params.accountName || 'Nyvora Recipient',
--        account_number: params.destinationAccount,
--        bank_code: params.bankCode,
-+        account_number: accountNumber,
-+        bank_code: bankCode,
-         currency: 'NGN',
-       }),
+@@ -614,6 +641,7 @@ export async function uploadManualPrizeImage(params: {
+     imageId,
+     imageUrl: `/api/v1/prizes/images/${imageId}`,
+     mimeType,
++    mediaType: mimeType.startsWith('video/') ? 'video' : 'image',
+     source: 'upload',
+     fallbackPlaceholder: false,
+   };
+@@ -755,7 +783,7 @@ export async function resolvePrizeImageBytes(imageId: string): Promise<{ buffer:
+ 
+   // Check disk cache
+   ensureUploadsDir();
+-  for (const ext of ['png', 'jpg', 'webp']) {
++  for (const ext of ['png', 'jpg', 'webp', 'mp4', 'webm', 'mov', 'ogg']) {
+     const diskPath = path.join(UPLOADS_PRIZES_DIR, `${imageId}.${ext}`);
+     if (fs.existsSync(diskPath)) {
+       const buffer = fs.readFileSync(diskPath);
+@@ -795,7 +823,7 @@ export async function resolvePrizeImageBytes(imageId: string): Promise<{ buffer:
+     }
+   }
+ 
+-  const match = rawDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
++  const match = rawDataUrl.match(/^data:((?:image|video)\/[a-z0-9.+-]+);base64,(.+)$/i);
+   if (match) {
+     const mimeType = match[1].toLowerCase();
+     const buffer = Buffer.from(match[2], 'base64');
+diff --git a/server/reservationService.ts b/server/reservationService.ts
+index d230c7f..f33560b 100644
+--- a/server/reservationService.ts
++++ b/server/reservationService.ts
+@@ -35,6 +35,7 @@ export type AuditEventType =
+   | 'payment_reversed'
+   | 'afriex_deposit'
+   | 'afriex_withdraw'
++  | 'paystack_withdraw'
+   | 'work_module_action'
+   | 'game_type_added'
+   | 'staff_login'
+diff --git a/src/App.tsx b/src/App.tsx
+index 7a1d2b0..cb19768 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
+ import { FlutterStudioPanel } from './components/FlutterStudioPanel';
+ import { NyvoraLogo } from './components/NyvoraLogo';
+ import { NyvoraMobileShell } from './components/NyvoraMobileShell';
++import { LanguageProvider } from './i18n/LanguageProvider';
+ import type { MobileScreen } from './types/nyvora';
+ 
+ type StudioTab = 'app' | 'code' | 'api' | 'release';
+@@ -113,11 +114,13 @@ export default function App() {
+                   title="Mobile View Error"
+                   onReset={() => setMobileScreen('home')}
+                 >
+-                  <NyvoraMobileShell
+-                    activeScreen={mobileScreen}
+-                    onScreenChange={setMobileScreen}
+-                    platformPreview={platformPreview}
+-                  />
++                  <LanguageProvider>
++                    <NyvoraMobileShell
++                      activeScreen={mobileScreen}
++                      onScreenChange={setMobileScreen}
++                      platformPreview={platformPreview}
++                    />
++                  </LanguageProvider>
+                 </ErrorBoundary>
+               </div>
+             </div>
+diff --git a/src/components/LanguagePicker.tsx b/src/components/LanguagePicker.tsx
+new file mode 100644
+index 0000000..4661307
+--- /dev/null
++++ b/src/components/LanguagePicker.tsx
+@@ -0,0 +1,134 @@
++/**
++ * Searchable language selector for every FD53 app.
++ *
++ * FD53 supports any valid BCP 47 tag, so the picker searches the shared
++ * registry (code, English name, native name) instead of a fixed list. Typing a
++ * full tag that is not in the index (e.g. `zh-Hant-HK`) offers it directly.
++ */
++import { useEffect, useMemo, useRef, useState } from "react";
++import { Check, ChevronDown, Search } from "lucide-react";
++import { languageMeta, searchLanguages } from "../i18n";
++import { useLanguage } from "../i18n/LanguageProvider";
++
++type LanguagePickerProps = {
++  value: string;
++  onChange: (code: string) => void;
++  disabled?: boolean;
++  className?: string;
++  maxResults?: number;
++};
++
++export function LanguagePicker({
++  value,
++  onChange,
++  disabled = false,
++  className,
++  maxResults = 60,
++}: LanguagePickerProps) {
++  const { t } = useLanguage();
++  const [open, setOpen] = useState(false);
++  const [query, setQuery] = useState("");
++  const inputRef = useRef<HTMLInputElement>(null);
++
++  const current = useMemo(() => languageMeta(value), [value]);
++  const results = useMemo(
++    () => searchLanguages(query, maxResults),
++    [query, maxResults],
++  );
++
++  useEffect(() => {
++    if (!open) return;
++    setQuery("");
++    const focus = window.setTimeout(() => inputRef.current?.focus(), 30);
++    const onKey = (event: KeyboardEvent) => {
++      if (event.key === "Escape") setOpen(false);
++    };
++    window.addEventListener("keydown", onKey);
++    return () => {
++      window.clearTimeout(focus);
++      window.removeEventListener("keydown", onKey);
++    };
++  }, [open]);
++
++  const choose = (code: string) => {
++    onChange(code);
++    setOpen(false);
++  };
++
++  return (
++    <div className={`relative ${className ?? ""}`}>
++      <button
++        type="button"
++        onClick={() => setOpen((previous) => !previous)}
++        disabled={disabled}
++        aria-haspopup="listbox"
++        aria-expanded={open}
++        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm flex items-center justify-between gap-2 text-left"
++      >
++        <span className="min-w-0 truncate">
++          <span className="font-medium">{current.nativeName}</span>
++          {current.nativeName !== current.name && (
++            <span className="text-slate-400"> — {current.name}</span>
++          )}
++          <span className="ml-2 text-[10px] uppercase tracking-wide text-amber-400/80">
++            {current.code}
++          </span>
++        </span>
++        <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
++      </button>
++
++      {open && (
++        <>
++          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
++          <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-[#232A3B] bg-[#11162A] shadow-2xl">
++            <div className="flex items-center gap-2 border-b border-[#232A3B] px-3 py-2">
++              <Search className="h-4 w-4 shrink-0 text-slate-400" />
++              <input
++                ref={inputRef}
++                value={query}
++                onChange={(event) => setQuery(event.target.value)}
++                placeholder={t("common.searchLanguages")}
++                aria-label={t("common.searchLanguages")}
++                className="w-full bg-transparent text-sm outline-none placeholder:text-slate-500"
++              />
++            </div>
++            <ul role="listbox" className="max-h-72 overflow-y-auto py-1">
++              {results.length === 0 && (
++                <li className="px-3 py-2 text-xs text-slate-400">
++                  {t("common.noLanguageMatch", { query })}
++                </li>
++              )}
++              {results.map((option) => {
++                const active = option.code === current.code;
++                return (
++                  <li key={option.code}>
++                    <button
++                      type="button"
++                      role="option"
++                      aria-selected={active}
++                      onClick={() => choose(option.code)}
++                      className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-[#1B2133] ${
++                        active ? "bg-[#1B2133]" : ""
++                      }`}
++                    >
++                      <span className="min-w-0 truncate">
++                        <span className="font-medium">{option.nativeName}</span>
++                        <span className="text-slate-400"> — {option.name}</span>
++                      </span>
++                      <span className="flex shrink-0 items-center gap-1">
++                        <span className="text-[10px] uppercase text-slate-500">
++                          {option.code}
++                        </span>
++                        {active && <Check className="h-3.5 w-3.5 text-amber-400" />}
++                      </span>
++                    </button>
++                  </li>
++                );
++              })}
++            </ul>
++          </div>
++        </>
++      )}
++    </div>
++  );
++}
+diff --git a/src/components/NyvoraMobileShell.tsx b/src/components/NyvoraMobileShell.tsx
+index ffa502d..6465916 100644
+--- a/src/components/NyvoraMobileShell.tsx
++++ b/src/components/NyvoraMobileShell.tsx
+@@ -38,8 +38,11 @@ import {
+   XCircle,
+ } from 'lucide-react';
+ import lexusExteriorImg from '../assets/images/lexus_rx350_exterior_1795162776713.jpg';
++import { useLanguage } from '../i18n/LanguageProvider';
++import { LanguagePicker } from './LanguagePicker';
+ import lexusInteriorImg from '../assets/images/lexus_rx350_interior_1795162777365.jpg';
+ import { NyvoraLogo } from './NyvoraLogo';
++import { PaystackBankSelect, type PaystackBankOption } from './PaystackBankSelect';
+ import { OwnerDashboard } from './OwnerDashboard';
+ import { WorkerPortalPanel } from './WorkerPortalPanel';
+ import { isFirebaseBackend } from '../lib/backendConfig';
+@@ -80,9 +83,13 @@ import {
+   parseAuthSuccessPayload,
+ } from '../lib/authContract';
+ import {
++  CARD_MEDIA_ACCEPT,
+   compressImageFileToDataUrl,
+   extractImageIdFromUrl,
++  fileToDataUrl,
++  inferCardMediaType,
+   normalizePrizeImageList,
++  validateCardMediaFile,
+ } from '../lib/imageUtils';
+ import { CARD_TOTAL_SLOTS, getSymbolForNumber } from '../lib/numberSymbols';
+ import {
+@@ -139,7 +146,7 @@ function getCardImages(card: NyvoraCard | null | undefined): PrizeImageItem[] {
+   if (!card) return [];
+   const items: PrizeImageItem[] = [];
+   const seen = new Set<string>();
+-  const pushImg = (img: { imageId?: string | null; imageUrl?: string | null; imageurl?: string | null; source?: PrizeImageSource | string | null; isPrimary?: boolean; caption?: string }) => {
++  const pushImg = (img: { imageId?: string | null; imageUrl?: string | null; imageurl?: string | null; source?: PrizeImageSource | string | null; isPrimary?: boolean; caption?: string; mediaType?: string | null; mimeType?: string | null; posterUrl?: string | null }) => {
+     const url = ((img.imageUrl || (img as any).imageurl || '') as string).trim();
+     if (!url || seen.has(url)) return;
+     seen.add(url);
+@@ -149,6 +156,9 @@ function getCardImages(card: NyvoraCard | null | undefined): PrizeImageItem[] {
+       source: (img.source as PrizeImageItem['source']) || 'upload',
+       isPrimary: Boolean(img.isPrimary),
+       caption: img.caption,
++      mediaType: (img.mediaType === 'video' || String(img.mimeType || '').startsWith('video/') || /\.(mp4|webm|mov|ogg)(\?|$)/.test(url) ? 'video' : 'image') as PrizeImageItem['mediaType'],
++      mimeType: img.mimeType || null,
++      posterUrl: img.posterUrl || null,
      });
-     const recipientJson = (await recipientRes.json().catch(() => ({}))) as Record<string, unknown>;
-     if (!recipientRes.ok) {
-+      const recipientMessage = String(
-+        recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`
-+      );
-+      if (notePaystackPayoutFailure(recipientMessage)) {
-+        return {
-+          success: false,
-+          processingStatus: 'failed',
-+          finalSettlementStatus: 'failed',
-+          providerResponse: recipientJson,
-+          errorCode: 'withdrawals_unavailable',
-+          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
-+        };
-+      }
-       return {
-         success: false,
-         processingStatus: 'failed',
-         finalSettlementStatus: 'failed',
-         providerResponse: recipientJson,
--        errorMessage: String(recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`),
-+        errorMessage: recipientMessage,
-       };
-     }
-     const recipientData = (recipientJson.data && typeof recipientJson.data === 'object' ? recipientJson.data : {}) as Record<string, unknown>;
-@@ -974,12 +1204,25 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
+   };
+   if (Array.isArray(card.prizeSpec?.images)) {
+@@ -198,11 +208,47 @@ interface NyvoraMobileShellProps {
+   platformPreview?: 'ios' | 'android';
+ }
  
-     const paystackOk = transferRes.ok && (transferJson.status === true || transferJson.status === undefined);
-     if (!paystackOk || transferJson.error) {
-+      const transferMessage = String(
-+        transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`
++const PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE =
++  'Withdrawals will be available after our payment account is upgraded.';
++const PAYSTACK_BANKS_CACHE_KEY = 'nyvora_paystack_banks_v1';
++const PAYSTACK_BANKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
++
++interface PaystackBankCacheEntry {
++  fetchedAt: number;
++  banks: PaystackBankOption[];
++}
++
++function readCachedPaystackBanks(): PaystackBankCacheEntry | null {
++  try {
++    const raw = window.localStorage.getItem(PAYSTACK_BANKS_CACHE_KEY);
++    if (!raw) return null;
++    const parsed = JSON.parse(raw) as Partial<PaystackBankCacheEntry>;
++    if (!Array.isArray(parsed.banks) || typeof parsed.fetchedAt !== 'number') return null;
++    const banks = parsed.banks.filter(
++      (bank): bank is PaystackBankOption =>
++        Boolean(bank && typeof bank.code === 'string' && typeof bank.name === 'string')
++    );
++    return banks.length > 0 ? { fetchedAt: parsed.fetchedAt, banks } : null;
++  } catch {
++    return null;
++  }
++}
++
++function writeCachedPaystackBanks(banks: PaystackBankOption[]): void {
++  try {
++    const entry: PaystackBankCacheEntry = { fetchedAt: Date.now(), banks };
++    window.localStorage.setItem(PAYSTACK_BANKS_CACHE_KEY, JSON.stringify(entry));
++  } catch {
++    // Storage can be blocked in embedded previews; the server cache still applies.
++  }
++}
++
+ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+   activeScreen,
+   onScreenChange,
+   platformPreview = 'ios',
+ }) => {
++  const { language, setLanguage, syncLanguage, t } = useLanguage();
+   const [baseUser, setBaseUser] = useState<User | null>(null);
+   const user = useMemo(() => {
+     if (!baseUser) return null;
+@@ -274,6 +320,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+   const [signupEmail, setSignupEmail] = useState('');
+   const [signupPhone, setSignupPhone] = useState('');
+   const [signupPassword, setSignupPassword] = useState('');
++  const [signupLanguage, setSignupLanguage] = useState(() => language);
+   const [signupInviteCode, setSignupInviteCode] = useState(() => {
+     if (typeof window !== 'undefined') {
+       const params = new URLSearchParams(window.location.search);
+@@ -352,15 +399,25 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+   // Wallet forms (in local currency)
+   const [depositAmount, setDepositAmount] = useState('5000');
+-  const [depositMethod, setDepositMethod] = useState('afriex');
++  const [depositMethod, setDepositMethod] = useState('paystack');
+   const [depositIdempotencyKey, setDepositIdempotencyKey] = useState(() =>
+     generateIdempotencyKey('dep')
+   );
+   const [pendingDepositIntent, setPendingDepositIntent] =
+     useState<PaymentIntentRecord | null>(null);
+   const [withdrawAmount, setWithdrawAmount] = useState('');
+-  const [withdrawDest, setWithdrawDest] = useState('');
+-  const [withdrawMethod, setWithdrawMethod] = useState('afriex');
++  const [withdrawBank, setWithdrawBank] = useState<PaystackBankOption | null>(null);
++  const [withdrawBanks, setWithdrawBanks] = useState<PaystackBankOption[]>([]);
++  const [withdrawBanksLoading, setWithdrawBanksLoading] = useState(false);
++  const [withdrawBanksError, setWithdrawBanksError] = useState<string | null>(null);
++  const [withdrawBanksRefreshTick, setWithdrawBanksRefreshTick] = useState(0);
++  const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
++  const [withdrawAccountName, setWithdrawAccountName] = useState('');
++  const [accountResolveState, setAccountResolveState] =
++    'idle' | 'resolving' | 'resolved' | 'failed'
++  >('idle');
++  const [accountResolveError, setAccountResolveError] = useState<string | null>(null);
++  const [withdrawBlockedMessage, setWithdrawBlockedMessage] = useState<string | null>(null);
+   const [withdrawIdempotencyKey, setWithdrawIdempotencyKey] = useState(() =>
+     generateIdempotencyKey('wd')
+   );
+@@ -368,6 +425,112 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+     useState<PaymentIntentRecord | null>(null);
+   const [walletSubmitting, setWalletSubmitting] = useState(false);
+ 
++  // Load the Paystack-supported bank list (cached in localStorage for a day).
++  useEffect(() => {
++    if (activeScreen !== 'withdraw') return;
++    let cancelled = false;
++    const cached = readCachedPaystackBanks();
++    if (cached) setWithdrawBanks(cached.banks);
++    const cacheIsFresh = Boolean(
++      cached && Date.now() - cached.fetchedAt < PAYSTACK_BANKS_CACHE_TTL_MS
++    );
++    if (cacheIsFresh) {
++      setWithdrawBanksLoading(false);
++      setWithdrawBanksError(null);
++      return;
++    }
++    setWithdrawBanksLoading(true);
++    setWithdrawBanksError(null);
++    apiRequest<{ ok: boolean; banks: PaystackBankOption[] }>('/bank/banks', { skipCache: true })
++      .then((res) => {
++        if (cancelled) return;
++        if (Array.isArray(res?.banks) && res.banks.length > 0) {
++          setWithdrawBanks(res.banks);
++          writeCachedPaystackBanks(res.banks);
++        } else {
++          setWithdrawBanksError('Could not load the bank list.');
++        }
++      })
++      .catch(() => {
++        if (!cancelled) setWithdrawBanksError('Could not load the bank list.');
++      })
++      .finally(() => {
++        if (!cancelled) setWithdrawBanksLoading(false);
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [activeScreen, withdrawBanksRefreshTick]);
++
++  // Ask the server whether Paystack payouts are available (Starter Business check).
++  useEffect(() => {
++    if (activeScreen !== 'withdraw') return;
++    let cancelled = false;
++    apiRequest<{ ok: boolean; blocked?: boolean; message?: string | null }>(
++      '/payments/payout-capability',
++      { skipCache: true }
++    )
++      .then((res) => {
++        if (cancelled) return;
++        setWithdrawBlockedMessage(
++          res?.blocked ? res.message || PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE : null
++        );
++      })
++      .catch(() => {
++        // Keep the last known state; the withdrawal endpoint still guards payouts.
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [activeScreen]);
++
++  // Resolve the account name before enabling submission.
++  useEffect(() => {
++    if (!withdrawBank || withdrawAccountNumber.length !== 10) {
++      setWithdrawAccountName('');
++      setAccountResolveState('idle');
++      setAccountResolveError(null);
++      return;
++    }
++    let cancelled = false;
++    setWithdrawAccountName('');
++    setAccountResolveState('resolving');
++    setAccountResolveError(null);
++    const timer = setTimeout(() => {
++      apiRequest<{ ok: boolean; accountName?: string }>(
++        `/bank/resolve-account?accountNumber=${encodeURIComponent(
++          withdrawAccountNumber
++        )}&bankCode=${encodeURIComponent(withdrawBank.code)}`,
++        { skipCache: true }
++      )
++        .then((res) => {
++          if (cancelled) return;
++          if (res?.ok && res.accountName) {
++            setWithdrawAccountName(res.accountName);
++            setAccountResolveState('resolved');
++          } else {
++            setAccountResolveState('failed');
++            setAccountResolveError(
++              'We could not verify this account. Check the number and selected bank.'
++            );
++          }
++        })
++        .catch((err) => {
++          if (cancelled) return;
++          setAccountResolveState('failed');
++          setAccountResolveError(
++            err instanceof ApiRequestError && err.status === 400
++              ? 'We could not verify this account. Check the number and selected bank.'
++              : 'Account verification is unavailable right now. Please try again.'
++          );
++        });
++    }, 450);
++    return () => {
++      cancelled = true;
++      clearTimeout(timer);
++    };
++  }, [withdrawBank, withdrawAccountNumber]);
++
+   // Chatroom & Opening Animation Stage
+   const [chatInput, setChatInput] = useState('');
+   const [chatSending, setChatSending] = useState(false);
+@@ -515,11 +678,18 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+     userRef.current = user;
+   }, [user]);
+ 
++  // Adopt the language saved on the FD53 account as soon as the profile loads.
++  // This is what makes the choice follow the user across apps and devices.
++  useEffect(() => {
++    if (user?.language) syncLanguage(user.language);
++  }, [user?.language, syncLanguage]);
++
+   useEffect(() => {
+     activeScreenRef.current = activeScreen;
+     setCurrentScreenName(activeScreen);
+   }, [activeScreen]);
+ 
++
+   useEffect(() => {
+     const handleHashCheck = () => {
+       if (wantsAdminFromLocation() && userRef.current && userRef.current.role !== 'player') {
+@@ -624,6 +794,107 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+     window.setTimeout(() => setToast(null), 4200);
+   };
+ 
++  // Android back button: navigate previous screen; on Home, double-back to exit.
++  const skipHistoryPushRef = useRef<boolean>(false);
++  const exitPromptTimerRef = useRef<number | null>(null);
++  const [exitPromptActive, setExitPromptActive] = useState<boolean>(false);
++
++  useEffect(() => {
++    if (typeof window === 'undefined') return;
++    window.history.replaceState(
++      { screen: activeScreen, nyvora: true },
++      '',
++      window.location.href
++    );
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, []);
++
++  useEffect(() => {
++    if (typeof window === 'undefined') return;
++    if (activeScreen === 'home') {
++      skipHistoryPushRef.current = false;
++      window.history.replaceState(
++        { screen: 'home', nyvora: true },
++        '',
++        window.location.href
 +      );
-+      if (notePaystackPayoutFailure(transferMessage)) {
-+        return {
-+          success: false,
-+          processingStatus: 'failed',
-+          finalSettlementStatus: 'failed',
-+          providerResponse: transferJson,
-+          errorCode: 'withdrawals_unavailable',
-+          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
-+        };
++      return;
++    }
++    if (skipHistoryPushRef.current) {
++      skipHistoryPushRef.current = false;
++      return;
++    }
++    window.history.pushState(
++      { screen: activeScreen, nyvora: true },
++      '',
++      window.location.href
++    );
++  }, [activeScreen]);
++
++  useEffect(() => {
++    if (typeof window === 'undefined') return;
++    const handler = (e: PopStateEvent) => {
++      const state = (e.state || null) as
++        | { screen?: MobileScreen; nyvora?: boolean; __exitGuard?: boolean }
++        | null;
++      if (state?.nyvora) {
++        if (state.__exitGuard) {
++          if (exitPromptActive) {
++            if (exitPromptTimerRef.current) {
++              window.clearTimeout(exitPromptTimerRef.current);
++              exitPromptTimerRef.current = null;
++            }
++            setExitPromptActive(false);
++            return;
++          }
++          setExitPromptActive(true);
++          showToast('Press back again to exit');
++          window.history.pushState(
++            { screen: 'home', nyvora: true, __exitGuard: true },
++            '',
++            window.location.href
++          );
++          exitPromptTimerRef.current = window.setTimeout(() => {
++            setExitPromptActive(false);
++            exitPromptTimerRef.current = null;
++          }, 2000);
++          return;
++        }
++        if (state.screen) {
++          skipHistoryPushRef.current = true;
++          onScreenChange(state.screen);
++          return;
++        }
 +      }
-       return {
-         success: false,
-         processingStatus: 'failed',
-         finalSettlementStatus: 'failed',
-         providerResponse: transferJson,
--        errorMessage: String(transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`),
-+        errorMessage: transferMessage,
-       };
++      if (activeScreenRef.current === 'home') {
++        setExitPromptActive(true);
++        showToast('Press back again to exit');
++        window.history.pushState(
++          { screen: 'home', nyvora: true, __exitGuard: true },
++          '',
++          window.location.href
++        );
++        exitPromptTimerRef.current = window.setTimeout(() => {
++          setExitPromptActive(false);
++          exitPromptTimerRef.current = null;
++        }, 2000);
++      } else {
++        skipHistoryPushRef.current = true;
++        onScreenChange('home');
++      }
++    };
++    window.addEventListener('popstate', handler);
++    return () => window.removeEventListener('popstate', handler);
++  }, [activeScreen, exitPromptActive, onScreenChange, showToast]);
++
++  useEffect(() => {
++    return () => {
++      if (exitPromptTimerRef.current) {
++        window.clearTimeout(exitPromptTimerRef.current);
++      }
++    };
++  }, []);
++
+   const reportErrorOnce = (err: unknown, fallback: string) => {
+     if (activeScreenRef.current === 'splash' && isBackendSleepingError(err)) {
+       return;
+@@ -1902,6 +2173,8 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+           countryCode: activeCountryCode,
+           ageVerified: signupAgeConfirmed,
+           inviteCode: signupInviteCode.trim() || undefined,
++          // Saved on the FD53 identity, so every FD53 app opens in this language.
++          language: signupLanguage,
+         }),
+       });
+       const parsed = parseAuthSuccessPayload(res, {
+@@ -1941,6 +2214,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+       setUser(parsed.user);
+       setCachedUser(parsed.user);
+       setOnboardingSeen(true);
++      setLanguage(signupLanguage);
+       await Promise.all([loadConfig(false, true), loadPublicData(true), loadPrivateData(parsed.user, true)]);
+       showToast(`Account ready: ${parsed.user.username}`);
+       onScreenChange('home');
+@@ -2467,7 +2741,10 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+       } else if (purpose === 'withdraw') {
+         setPendingWithdrawIntent(null);
+         setWithdrawAmount('');
+-        setWithdrawDest('');
++        setWithdrawBank(null);
++        setWithdrawAccountNumber('');
++        setWithdrawAccountName('');
++        setAccountResolveState('idle');
+         setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
+         await loadPrivateData(user, true);
+         showToast('Withdrawal settled via FD53!');
+@@ -2518,7 +2795,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
      }
+     const providerLabel =
+       pendingDepositIntent?.providerName ||
+-      (pendingDepositIntent?.provider === 'paystack' ? 'Paystack' : 'Afriex');
++      'Paystack';
+     try {
+       const res = await apiRequest<{
+         ok?: boolean;
+@@ -2594,9 +2871,9 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+       depositProviders.find((p) => p.id === depositMethod) ||
+       depositProviders[0] ||
+       allProviders.find((p) => p.id === depositMethod);
+-    const selectedMethod = activeDepositRail?.id || depositMethod || 'afriex';
++    const selectedMethod = activeDepositRail?.id || depositMethod || 'paystack';
+     const selectedProviderLabel =
+-      activeDepositRail?.name || (selectedMethod === 'paystack' ? 'Paystack' : 'Afriex Global Rail');
++      activeDepositRail?.name || 'Paystack';
+ 
+     try {
+       const res = await apiRequest<
+@@ -2681,6 +2958,18 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+   const handleWithdraw = async (e: React.FormEvent) => {
+     e.preventDefault();
+     setErrorBanner(null);
++    if (!withdrawBank) {
++      setErrorBanner('Select the bank that holds your account.');
++      return;
++    }
++    if (withdrawAccountNumber.length !== 10) {
++      setErrorBanner('Enter a valid 10-digit account number.');
++      return;
++    }
++    if (accountResolveState !== 'resolved' || !withdrawAccountName) {
++      setErrorBanner('Wait for your account name to be verified before submitting.');
++      return;
++    }
+     setWalletSubmitting(true);
+     try {
+       const res = await apiRequest<
+@@ -2694,8 +2983,11 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+         body: JSON.stringify({
+           amount: Number(withdrawAmount),
+           currency: activeCurrencyCode,
+-          method: withdrawMethod,
+-          destination: withdrawDest,
++          method: 'paystack',
++          destination: `${withdrawBank.name} ${withdrawAccountNumber}`,
++          bankCode: withdrawBank.code,
++          accountNumber: withdrawAccountNumber,
++          accountName: withdrawAccountName,
+           countryCode: activeCountryCode,
+           idempotencyKey: withdrawIdempotencyKey,
+         }),
+@@ -2706,18 +2998,28 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+       if (res.requiresConfirmation && res.withdrawIntent) {
+         setPendingWithdrawIntent(res.withdrawIntent);
+         showToast(
+-          `Withdrawal queued via ${res.withdrawIntent.providerName || withdrawMethod}. Confirm or await settlement.`
++          `Withdrawal queued via ${res.withdrawIntent.providerName || 'Paystack'}. Confirm or await settlement.`
+         );
+         return;
+       }
+       setPendingWithdrawIntent(null);
+       setWithdrawAmount('');
+-      setWithdrawDest('');
++      setWithdrawBank(null);
++      setWithdrawAccountNumber('');
++      setWithdrawAccountName('');
++      setAccountResolveState('idle');
+       setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
+       showToast('Withdrawal processed');
+       onScreenChange('wallet');
+     } catch (err) {
+-      setErrorBanner(err instanceof Error ? err.message : 'Withdrawal failed');
++      const message = err instanceof Error ? err.message : 'Withdrawal failed';
++      const code = err instanceof ApiRequestError ? err.code : '';
++      if (code === 'withdrawals_unavailable' || /starter business|third[- ]party payout/i.test(message)) {
++        setWithdrawBlockedMessage(PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE);
++        setErrorBanner(null);
++      } else {
++        setErrorBanner(message);
++      }
+     } finally {
+       setWalletSubmitting(false);
+     }
+@@ -2789,6 +3091,29 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+     }
+   };
+ 
++  /**
++   * Instant language switch. The UI changes in the same tick, then the choice
++   * is written to FD53 (account + preferences) so it syncs to every app and
++   * device. No logout or reload is needed.
++   */
++  const handleChangeLanguage = async (next: string) => {
++    const applied = setLanguage(next);
++    setSignupLanguage(applied);
++    if (!user) return;
++    setUser((prev) => (prev ? { ...prev, language: applied } : prev));
++    await Promise.all([
++      apiRequest('/auth/me', {
++        method: 'PATCH',
++        body: JSON.stringify({ language: applied }),
++      }).catch(() => {}),
++      apiRequest('/preferences', {
++        method: 'PATCH',
++        body: JSON.stringify({ language: applied }),
++      }).catch(() => {}),
++    ]);
++    showToast(t('common.saved'));
++  };
++
+   const handleSaveSettings = async (e: React.FormEvent) => {
+     e.preventDefault();
+     if (!user) return;
