@@ -1,0 +1,390 @@
+diff --git a/src/components/NyvoraMobileShell.tsx b/src/components/NyvoraMobileShell.tsx
+index ffa502d..6465916 100644
+--- a/src/components/NyvoraMobileShell.tsx
++++ b/src/components/NyvoraMobileShell.tsx
+@@ -5515,12 +5883,16 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                           idx === safePhotoIdx ? 'border-amber-400 ring-1 ring-amber-400' : 'border-[#232A3B] opacity-65'
+                         }`}
+                       >
+-                        <img
+-                          src={img.imageUrl}
+-                          alt={`Thumbnail ${idx + 1}`}
+-                          referrerPolicy="no-referrer"
+-                          className="w-full h-full object-cover"
+-                        />
++                        {inferCardMediaType(img) === 'video' ? (
++                          <video src={img.imageUrl} muted playsInline className="w-full h-full object-cover" />
++                        ) : (
++                          <img
++                            src={img.imageUrl}
++                            alt={`Thumbnail ${idx + 1}`}
++                            referrerPolicy="no-referrer"
++                            className="w-full h-full object-cover"
++                          />
++                        )}
+                       </button>
+                     ))}
+                   </div>
+@@ -5569,14 +5941,21 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               </div>
+             </div>
+ 
+-            {/* Universal Prize & Platform Share Breakdown (Owner/Admin Only) */}
+-            {(user?.role === 'owner' || user?.role === 'admin') && (() => {
++            {/* Universal Prize & Platform Share Breakdown (Owner/Admin Only).
++                Server-authoritative: the API sets viewerCanViewFinancials and sends the share
++                fields only to the owner or staff with financial/card permissions. Never render
++                this from cached roles, guessed values, or a cached card payload. */}
++            {selectedCard.viewerCanViewFinancials === true &&
++              Boolean(getStoredToken()) &&
++              (user?.role === 'owner' || user?.role === 'admin') &&
++              (() => {
+               const fb = selectedCard.financialBreakdown;
+-              const numCount = fb?.numberCount ?? selectedCard.totalSlots;
+-              const priceNgn = fb?.pricePerNumberNgn ?? selectedCard.entryPriceNgn;
+-              const collectedNgn = fb?.totalCollectedNgn ?? numCount * priceNgn;
+-              const payoutNgn = fb?.winnerPayoutNgn ?? selectedCard.prizePoolNgn;
+-              const shareNgn = fb?.platformShareNgn ?? Math.max(0, collectedNgn - payoutNgn);
++              if (!fb || typeof fb.platformShareNgn !== 'number') return null;
++              const numCount = fb.numberCount ?? selectedCard.totalSlots;
++              const priceNgn = fb.pricePerNumberNgn ?? selectedCard.entryPriceNgn;
++              const collectedNgn = fb.totalCollectedNgn ?? numCount * priceNgn;
++              const payoutNgn = fb.winnerPayoutNgn ?? Math.max(0, collectedNgn - fb.platformShareNgn);
++              const shareNgn = fb.platformShareNgn;
+               const mode = fb?.payoutMode ?? selectedCard.payoutMode ?? 'commission_percent';
+               const fxRate = platformConfig?.fx?.rateFromNgn ?? null;
+               const sym = activeCountryOption?.currencySymbol || '₦';
+@@ -6324,7 +6703,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     rel="noopener noreferrer"
+                     className="block w-full text-center py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
+                   >
+-                    Open Live Afriex Checkout
++                    Open Live Checkout
+                   </a>
+                 )}
+                 <div className="p-2.5 rounded-xl bg-[#0D1017] border border-[#232A3B] text-[11px] flex items-center justify-between">
+@@ -6349,11 +6728,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     }
+                     className="min-h-[42px] rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs disabled:opacity-50"
+                   >
+-                    {intentConfirming
+-                      ? 'Checking...'
+-                      : pendingCheckoutIntent.provider === 'afriex'
+-                        ? 'Verify Afriex Status'
+-                        : 'Confirm Payment'}
++                    {intentConfirming ? 'Checking...' : 'Confirm Payment'}
+                   </button>
+                   <button
+                     type="button"
+@@ -6936,11 +7311,11 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+         {activeScreen === 'deposit' && (() => {
+           const allProviders = platformConfig?.paymentProviders || [];
+           const depositProviders = allProviders.filter((p) => p.supportsDeposits && p.configured);
+-          const afriexProvider = allProviders.find((p) => p.id === 'afriex');
++          const paystackProvider = allProviders.find((p) => p.id === 'paystack');
+           const depositsEnabled = depositProviders.length > 0;
+           const activeDepositRail =
+-            depositProviders.find((p) => p.id === depositMethod) || depositProviders[0] || afriexProvider;
+-          const selectValue = activeDepositRail?.id || depositMethod || 'afriex';
++            depositProviders.find((p) => p.id === depositMethod) || depositProviders[0] || paystackProvider;
++          const selectValue = activeDepositRail?.id || depositMethod || 'paystack';
+           return (
+           <form onSubmit={handleDeposit} className="space-y-4 pt-2">
+             <div className="flex items-center gap-2">
+@@ -6958,8 +7333,8 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
+                 <p className="font-bold">Real-Money Deposits Temporarily Disabled</p>
+                 <p>
+-                  {afriexProvider?.subtitle ||
+-                    'Deposits are temporarily unavailable until server-side payment credentials and verification are active.'}
++                  {paystackProvider?.subtitle ||
++                    'Deposits are temporarily unavailable until Paystack credentials and webhook verification are active.'}
+                 </p>
+               </div>
+             )}
+@@ -6993,7 +7368,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     rel="noopener noreferrer"
+                     className="block w-full text-center py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
+                   >
+-                    Open Live {pendingDepositIntent.provider === 'paystack' ? 'Paystack' : 'Afriex'} Checkout
++                    Open Live Paystack Checkout
+                   </a>
+                 )}
+                 <div className="grid grid-cols-2 gap-2">
+@@ -7082,9 +7457,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     </option>
+                   ))
+                 ) : (
+-                  <option value="afriex">
+-                    {afriexProvider?.name || 'Afriex Global Rail'} (Disabled)
+-                  </option>
++                  <option value="paystack">Paystack (Disabled)</option>
+                 )}
+               </select>
+             </div>
+@@ -7103,7 +7476,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 ? 'Deposits Disabled Pending Server Integration'
+                 : walletSubmitting
+                   ? 'Connecting...'
+-                  : `Proceed to Live ${activeDepositRail?.id === 'paystack' ? 'Paystack' : 'Afriex'} Deposit`}
++                  : 'Proceed to Paystack Deposit'}
+             </button>
+           </form>
+           );
+@@ -7111,10 +7484,12 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+         {/* 11. WITHDRAW */}
+         {activeScreen === 'withdraw' && (() => {
+-          const afriexProvider = (platformConfig?.paymentProviders || []).find((p) => p.id === 'afriex');
+-          const withdrawalsEnabled = Boolean(
++          const paystackProvider = (platformConfig?.paymentProviders || []).find((p) => p.id === 'paystack');
++          const withdrawalsBlocked = Boolean(withdrawBlockedMessage);
++          const providerWithdrawalsEnabled = Boolean(
+             (platformConfig?.paymentProviders || []).some((p) => p.supportsWithdrawals && p.configured)
+           );
++          const withdrawalsEnabled = providerWithdrawalsEnabled && !withdrawalsBlocked;
+           return (
+           <form onSubmit={handleWithdraw} className="space-y-4 pt-2">
+             <div className="flex items-center gap-2">
+@@ -7128,12 +7503,19 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+               <h2 className="text-lg font-extrabold">Withdraw ({activeCurrencyCode})</h2>
+             </div>
+ 
+-            {!withdrawalsEnabled && (
++            {withdrawalsBlocked && (
++              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
++                <p className="font-bold">Withdrawals temporarily unavailable</p>
++                <p>{withdrawBlockedMessage || PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE}</p>
++              </div>
++            )}
++
++            {!withdrawalsEnabled && !withdrawalsBlocked && (
+               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1">
+                 <p className="font-bold">Real-Money Withdrawals Temporarily Disabled</p>
+                 <p>
+-                  {afriexProvider?.subtitle ||
+-                    'Withdrawals are disabled until trusted server-side Cloud Functions and signed Afriex payout rails are deployed.'}
++                  {paystackProvider?.subtitle ||
++                    'Withdrawals are disabled until Paystack Transfers, keys and signed webhook verification are active.'}
+                 </p>
+               </div>
+             )}
+@@ -7177,11 +7559,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                     }
+                     className="min-h-[42px] rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
+                   >
+-                    {intentConfirming
+-                      ? 'Checking...'
+-                      : pendingWithdrawIntent.provider === 'afriex'
+-                        ? 'Verify Afriex Status'
+-                        : 'Confirm Payout'}
++                    {intentConfirming ? 'Checking...' : 'Verify Paystack Transfer'}
+                   </button>
+                   <button
+                     type="button"
+@@ -7203,28 +7581,27 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Payout provider
++                Bank
+               </label>
+-              <select
+-                value={withdrawMethod}
+-                disabled={!withdrawalsEnabled}
+-                onChange={(e) => {
+-                  setWithdrawMethod(e.target.value);
++              <PaystackBankSelect
++                banks={withdrawBanks}
++                value={withdrawBank}
++                onChange={(bank) => {
++                  setWithdrawBank(bank);
++                  setWithdrawAccountNumber('');
++                  setWithdrawAccountName('');
++                  setAccountResolveState('idle');
++                  setAccountResolveError(null);
+                   setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
+                 }}
+-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm disabled:opacity-50"
+-              >
+-                {(platformConfig?.paymentProviders || [])
+-                  .filter((p) => p.supportsWithdrawals)
+-                  .map((p) => (
+-                    <option key={p.id} value={p.id}>
+-                      {p.name}
+-                    </option>
+-                  ))}
+-                {!withdrawalsEnabled && (
+-                  <option value="afriex">Afriex Global Rail (Disabled)</option>
+-                )}
+-              </select>
++                disabled={!withdrawalsEnabled}
++                loading={withdrawBanksLoading}
++                error={withdrawBanksError}
++                onRetry={() => setWithdrawBanksRefreshTick((tick) => tick + 1)}
++              />
++              <p className="text-[10px] text-slate-500 mt-1">
++                Nigerian banks supported by Paystack
++              </p>
+             </div>
+ 
+             <div>
+@@ -7249,29 +7626,76 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Payout destination (Bank / Mobile Money / IBAN)
++                Account number
+               </label>
+               <input
++                type="text"
++                inputMode="numeric"
++                autoComplete="off"
+                 required
+-                minLength={4}
+-                disabled={!withdrawalsEnabled}
+-                value={withdrawDest}
+-                onChange={(e) => setWithdrawDest(e.target.value)}
+-                placeholder="GTBank 0123456789 / Mobile Money"
+-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm disabled:opacity-50"
++                minLength={10}
++                maxLength={10}
++                disabled={!withdrawalsEnabled || !withdrawBank}
++                value={withdrawAccountNumber}
++                onChange={(e) => {
++                  setWithdrawAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 10));
++                  setWithdrawAccountName('');
++                  setWithdrawIdempotencyKey(generateIdempotencyKey('wd'));
++                }}
++                placeholder="0123456789"
++                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-base font-bold tabular-nums tracking-wider disabled:opacity-50"
+               />
++              <p className="text-[10px] text-slate-500 mt-1">
++                {withdrawBank
++                  ? `Enter your 10-digit ${withdrawBank.name} account number`
++                  : 'Select your bank first'}
++              </p>
+             </div>
+ 
++            {accountResolveState === 'resolving' && (
++              <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/35 text-[11px] text-blue-200">
++                <p className="font-bold">Verifying account name…</p>
++              </div>
++            )}
++
++            {accountResolveState === 'resolved' && withdrawAccountName && (
++              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-[11px] text-emerald-200">
++                <p className="font-bold">Account name verified</p>
++                <p className="uppercase tracking-wide">{withdrawAccountName}</p>
++              </div>
++            )}
++
++            {accountResolveState === 'failed' && accountResolveError && (
++              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 text-[11px] text-red-200">
++                <p>{accountResolveError}</p>
++              </div>
++            )}
++
+             <button
+               type="submit"
+-              disabled={!withdrawalsEnabled || walletSubmitting || !realMoneyAllowed || Boolean(pendingWithdrawIntent)}
++              disabled={
++                !withdrawalsEnabled ||
++                walletSubmitting ||
++                !realMoneyAllowed ||
++                Boolean(pendingWithdrawIntent) ||
++                !withdrawBank ||
++                withdrawAccountNumber.length !== 10 ||
++                accountResolveState === 'resolving' ||
++                !withdrawAccountName
++              }
+               className="w-full min-h-[48px] rounded-xl bg-amber-500 text-slate-950 font-bold text-sm disabled:opacity-40"
+             >
+-              {!withdrawalsEnabled
+-                ? 'Withdrawals Disabled Pending Server Integration'
+-                : walletSubmitting
+-                  ? 'Processing...'
+-                  : 'Submit Withdrawal'}
++              {withdrawalsBlocked
++                ? 'Withdrawals unavailable'
++                : !withdrawalsEnabled
++                  ? 'Withdrawals Disabled Pending Server Integration'
++                  : walletSubmitting
++                    ? 'Processing...'
++                    : accountResolveState === 'resolving'
++                      ? 'Verifying account...'
++                      : !withdrawAccountName
++                        ? 'Verify account to continue'
++                        : 'Submit Withdrawal'}
+             </button>
+           </form>
+           );
+@@ -8197,14 +8621,14 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+                 >
+                   <ArrowLeft className="w-4 h-4" />
+                 </button>
+-                <h2 className="text-lg font-extrabold">Settings & Compliance</h2>
++                <h2 className="text-lg font-extrabold">{t('settings.title')}</h2>
+               </div>
+               <NyvoraLogo size="xs" showWordmark={false} />
+             </div>
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Country & Preferred Currency
++                {t('settings.countryCurrency')}
+               </label>
+               <button
+                 type="button"
+@@ -8221,7 +8645,23 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                Display username
++                {t('settings.language')}
++              </label>
++              <div className="flex items-center gap-2">
++                <span className="text-lg">🌐</span>
++                <LanguagePicker
++                  value={language}
++                  onChange={(code) => void handleChangeLanguage(code)}
++                />
++              </div>
++              <p className="text-[11px] text-slate-400 mt-1.5">
++                {t('settings.languageHelp')}
++              </p>
++            </div>
++
++            <div>
++              <label className="block text-xs text-slate-300 mb-1.5">
++                {t('settings.displayUsername')}
+               </label>
+               <input
+                 value={settingsUsername}
+@@ -8232,12 +8672,12 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div>
+               <label className="block text-xs text-slate-300 mb-1.5">
+-                KYC Full Legal Name (required for high payouts & Lexus RX 350 delivery)
++                {t('settings.kycName')}
+               </label>
+               <input
+                 value={kycFullNameInput}
+                 onChange={(e) => setKycFullNameInput(e.target.value)}
+-                placeholder="Full name on government ID"
++                placeholder={t('settings.kycPlaceholder')}
+                 className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#181D29] border border-[#232A3B] text-sm"
+               />
+               {platformConfig?.userCompliance && (
+@@ -8250,9 +8690,9 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
+ 
+             <div className="p-4 rounded-xl bg-[#11151E] border border-[#232A3B] flex items-center justify-between">
+               <div>
+-                <p className="text-sm font-semibold">Push Notifications</p>
++                <p className="text-sm font-semibold">{t('settings.push')}</p>
+                 <p className="text-[11px] text-slate-400">
+-                  Round opens & payout alerts
++                  {t('settings.pushHelp')}
+                 </p>
+               </div>
+               <button
