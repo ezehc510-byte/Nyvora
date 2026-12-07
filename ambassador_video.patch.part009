@@ -1,175 +1,94 @@
-@@ -1783,6 +1796,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-           imageUrl: res.imageUrl,
-           source: 'upload',
-           isPrimary: current.length === 0 && uploadedItems.length === 0,
-+          mediaType: validation.mediaType,
-+          mimeType: res.mimeType || file.type || null,
-         });
-       }
-       const combined = [...current, ...uploadedItems].slice(0, 16);
-@@ -1969,8 +1984,13 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-     try {
-       const added: PrizeImageItem[] = [];
-       for (const file of selectedFiles) {
--        const base64Data = await compressImageFileToDataUrl(file);
--        const res = await apiRequest<{ ok: boolean; imageId?: string; imageUrl: string }>('/owner/prize-images/upload', {
-+        const validation = validateCardMediaFile(file);
-+        if (!validation.ok) {
-+          throw new Error(validation.message);
-+        }
-+        const base64Data =
-+          validation.mediaType === 'video' ? await fileToDataUrl(file) : await compressImageFileToDataUrl(file);
-+        const res = await apiRequest<{ ok: boolean; imageId?: string; imageUrl: string; mimeType?: string }>('/owner/prize-images/upload', {
-           method: 'POST',
-           body: JSON.stringify({ dataUrl: base64Data, prizeType: libPrizeType }),
-         });
-@@ -1982,6 +2002,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-           imageUrl: res.imageUrl,
-           source: 'upload',
-           isPrimary: libPrizeImages.length === 0 && added.length === 0,
-+          mediaType: validation.mediaType,
-+          mimeType: res.mimeType || file.type || null,
-         });
-       }
-       const next = [...libPrizeImages, ...added].slice(0, 16);
-@@ -3035,7 +3057,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                   </span>
-                 </div>
-                 <p className="text-[11px] text-slate-400">
--                  All deposits, Afriex API keys, webhook signature secrets, wallet credits, withdrawals, and ledger updates are handled exclusively by FD53.
-+                  All deposits, Paystack keys, webhook signature secrets, wallet credits, withdrawals, and ledger updates are handled exclusively by FD53.
-                 </p>
-               </div>
+diff --git a/src/types/nyvora.ts b/src/types/nyvora.ts
+index 4269371..d03611d 100644
+--- a/src/types/nyvora.ts
++++ b/src/types/nyvora.ts
+@@ -70,6 +71,22 @@ export interface AnnouncementItem {
+ }
  
-@@ -3340,7 +3362,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                   className="px-2 py-1 rounded-lg bg-[#11151E] border border-[#232A3B] text-[10px] font-bold text-slate-200 shrink-0"
-                 >
-                   <option value="all">All Rails</option>
--                  <option value="afriex">Afriex</option>
-                   <option value="wallet">Wallet</option>
-                   <option value="paystack">Paystack</option>
-                   <option value="stripe">Stripe</option>
-@@ -3778,7 +3799,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                           <input
-                             type="file"
-                             multiple
--                            accept="image/*"
-+                            accept={CARD_MEDIA_ACCEPT}
-                             className="hidden"
-                             onChange={(e) => void handleUploadLibraryPrizeImage(e)}
-                           />
-@@ -3802,12 +3823,22 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                                 img.isPrimary ? 'border-amber-400' : 'border-[#232A3B]'
-                               }`}
-                             >
--                              <img
--                                src={img.imageUrl}
--                                alt={`Lib prize ${idx + 1}`}
--                                referrerPolicy="no-referrer"
--                                className="w-full h-full object-cover"
--                              />
-+                              {inferCardMediaType(img) === 'video' ? (
-+                                <video
-+                                  src={img.imageUrl}
-+                                  poster={img.posterUrl || undefined}
-+                                  muted
-+                                  playsInline
-+                                  className="w-full h-full object-cover"
-+                                />
-+                              ) : (
-+                                <img
-+                                  src={img.imageUrl}
-+                                  alt={`Lib prize ${idx + 1}`}
-+                                  referrerPolicy="no-referrer"
-+                                  className="w-full h-full object-cover"
-+                                />
-+                              )}
-                               <button
-                                 type="button"
-                                 title="Set Cover"
-@@ -4367,7 +4398,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                       <input
-                         type="file"
-                         multiple
--                        accept="image/*"
-+                        accept={CARD_MEDIA_ACCEPT}
-                         className="hidden"
-                         onChange={(e) => {
-                           void handleUploadMultiplePrizeImages(e.target.files, false);
-@@ -4394,12 +4425,22 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                             img.isPrimary ? 'border-amber-400' : 'border-[#232A3B]'
-                           }`}
-                         >
--                          <img
--                            src={img.imageUrl}
--                            alt={`Card prize ${idx + 1}`}
--                            referrerPolicy="no-referrer"
--                            className="w-full h-full object-cover"
--                          />
-+                          {inferCardMediaType(img) === 'video' ? (
-+                            <video
-+                              src={img.imageUrl}
-+                              poster={img.posterUrl || undefined}
-+                              muted
-+                              playsInline
-+                              className="w-full h-full object-cover"
-+                            />
-+                          ) : (
-+                            <img
-+                              src={img.imageUrl}
-+                              alt={`Card prize ${idx + 1}`}
-+                              referrerPolicy="no-referrer"
-+                              className="w-full h-full object-cover"
-+                            />
-+                          )}
-                           <button
-                             type="button"
-                             onClick={() => handleSetPrimaryCardPhoto(idx, false)}
-@@ -4783,7 +4824,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                         <input
-                           type="file"
-                           multiple
--                          accept="image/*"
-+                          accept={CARD_MEDIA_ACCEPT}
-                           className="hidden"
-                           onChange={(e) => {
-                             void handleUploadMultiplePrizeImages(e.target.files, true);
-@@ -4810,12 +4851,22 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                               img.isPrimary ? 'border-amber-400' : 'border-[#232A3B]'
-                             }`}
-                           >
--                            <img
--                              src={img.imageUrl}
--                              alt={`Edit card ${idx + 1}`}
--                              referrerPolicy="no-referrer"
--                              className="w-full h-full object-cover"
--                            />
-+                            {inferCardMediaType(img) === 'video' ? (
-+                              <video
-+                                src={img.imageUrl}
-+                                poster={img.posterUrl || undefined}
-+                                muted
-+                                playsInline
-+                                className="w-full h-full object-cover"
-+                              />
-+                            ) : (
-+                              <img
-+                                src={img.imageUrl}
-+                                alt={`Edit card ${idx + 1}`}
-+                                referrerPolicy="no-referrer"
-+                                className="w-full h-full object-cover"
-+                              />
-+                            )}
-                             <button
-                               type="button"
-                               onClick={() => handleSetPrimaryCardPhoto(idx, true)}
-@@ -8314,6 +8365,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
-                               ) : (
-                                 <span>Expires: {new Date(inv.expiresAt).toLocaleDateString()}</span>
-                               )}
-+                              {inv.onboarding?.stageLabel ? (
-+                                <span className="ml-2 text-amber-300">· Onboarding: {inv.onboarding.stageLabel}</span>
-+                              ) : null}
-                             </div>
-                             <div className="flex flex-wrap gap-1.5 pt-1">
-                               {(inv.status === 'pending' || inv.status === 'accepted') && (
+ export type StaffAccountStatus = 'active' | 'pending' | 'suspended' | 'disabled';
++export type StaffOnboardingStage =
++  | 'invited'
++  | 'agreement_accepted'
++  | 'activated'
++  | 'role_assigned';
++
++export interface StaffOnboardingProgress {
++  stage: StaffOnboardingStage;
++  stageLabel: string;
++  steps: Array<{
++    key: StaffOnboardingStage;
++    label: string;
++    completed: boolean;
++    completedAt: string | null;
++  }>;
++}
+ export type StaffVerificationStatus =
+   | 'not_submitted'
+   | 'verification_pending'
+@@ -132,6 +149,8 @@ export interface User {
+   conditionsAccepted?: boolean;
+   requireTermsApproval?: boolean;
+   staffStatus?: StaffAccountStatus;
++  /** Preferred FD53 language code, synced across apps and devices. */
++  language?: string;
+   createdAt?: string;
+ }
+ 
+@@ -281,6 +300,8 @@ export interface PlatformConfigResponse {
+   lexusPrize: LexusPrizeInfo;
+   paymentProviders: PaymentProviderDescriptor[];
+   paymentsManagedBy?: 'fd53' | 'aistudio';
++  paymentsWithdrawalsEnabled?: boolean;
++  paymentsWithdrawalsMessage?: string | null;
+   userCompliance: UserComplianceState | null;
+ }
+ 
+@@ -350,6 +371,7 @@ export type PrizeType =
+ export type DrawRuleMode = 'auto_when_full' | 'manual_owner';
+ export type CardVisibility = 'public' | 'private' | 'compliance_limited';
+ export type PrizeImageSource = 'upload' | 'ai_generated' | 'fallback_placeholder';
++export type CardMediaType = 'image' | 'video';
+ 
+ export type CardShowcaseStyle = 'standard' | 'mega_showcase';
+ 
+@@ -359,6 +381,12 @@ export interface PrizeImageItem {
+   source?: PrizeImageSource | null;
+   caption?: string;
+   isPrimary?: boolean;
++  /** Image or video. Absent means image (legacy cards). */
++  mediaType?: CardMediaType | null;
++  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
++  mimeType?: string | null;
++  /** Optional poster image shown before a video is played. */
++  posterUrl?: string | null;
+ }
+ 
+ export type OpeningPhase = 'idle' | 'full_scheduled' | 'ai_opening' | 'revealing' | 'revealed';
+@@ -456,6 +484,8 @@ export interface NyvoraCard {
+   platformDeductionNgn?: number;
+   platformDeductionDisplay?: MoneyDisplay;
+   financialBreakdown?: CardFinancialBreakdown;
++  /** True only when the API granted this viewer access to owner financial shares. */
++  viewerCanViewFinancials?: boolean;
+   totalSlots: number;
+   isPaginated?: boolean;
+   filledSlots: number;
+@@ -477,6 +507,8 @@ export interface NyvoraCard {
+   visibility?: CardVisibility;
+   allowedCountries?: string[];
+   inviteCode?: string | null;
++  platformShare?: number;
++  ownerShare?: number;
+   status: 'open' | 'active_round' | 'settled' | 'paused' | 'opening' | 'archived';
+   roundNumber: number;
+   activeDrawId?: string | null;
+@@ -991,6 +1023,9 @@ export interface StaffInvitationItem {
+   status: 'pending' | 'accepted' | 'approved' | 'rejected' | 'expired' | 'revoked';
+   acceptedAt?: string | null;
+   acceptedChecks?: string[];
++  activatedAt?: string | null;
++  roleAssignedAt?: string | null;
++  onboarding?: StaffOnboardingProgress;
+   acceptedUserAgent?: string | null;
+   acceptedDeviceHint?: string | null;
+   inviteLink?: string | null;
