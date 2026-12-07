@@ -1,0 +1,50 @@
+diff --git a/server.ts b/server.ts
+index efabecc..497705e 100644
+--- a/server.ts
++++ b/server.ts
+@@ -13802,26 +14613,38 @@ async function startServer() {
+             code: 'payment_integration_disabled',
+             message:
+               readiness.readinessIssues[0] ||
+-              'Real-money payouts are disabled until Afriex keys and server ledger are active.',
++              'Real-money payouts are disabled until Paystack keys, transfers and the server ledger are active.',
+             readinessIssues: readiness.readinessIssues,
+           },
+         });
+       }
+ 
+-      // Call Afriex's real transaction/payout API
+-      const payoutRes = await callAfriexPayoutApi({
+-        withdrawalId: String(existing.withdrawalid || existing.id),
++      const payoutReference = String(existing.reference || existing.withdrawalid || existing.id);
++      if (String(existing.bankcode || '').startsWith('crypto:')) {
++        return res.status(400).json({
++          ok: false,
++          error: {
++            code: 'unsupported_payout_rail',
++            message: 'Crypto payouts are not supported. Use a Nigerian bank account for Paystack Transfers.',
++          },
++        });
++      }
++
++      // All withdrawals route through Paystack Transfers. Afriex payouts are disabled.
++      const payoutRes = await callPaystackTransferApi({
++        withdrawalId: payoutReference,
+         amountNgn: Number(existing.amountngn || 0),
+-        destinationAccount: String(existing.destination || existing.accountnumber || ''),
+-        bankCode: String(existing.bankcode || 'NG'),
++        destinationAccount: String(existing.accountnumber || existing.destination || ''),
++        bankCode: String(existing.bankcode || ''),
+         accountName: String(existing.accountname || 'Owner'),
++        idempotencyKey: payoutReference,
+         userId: String(existing.userid || ''),
+       });
+ 
+       const nextStatus = payoutRes.processingStatus; // 'processing' or 'failed'
+       await paymentService.updateOwnerWithdrawal(existing.id, {
+         status: nextStatus,
+-        afriexreference: payoutRes.afriexReference || null,
++        reference: payoutRes.reference || payoutReference,
+         recipientdetails: String(existing.destination || existing.accountnumber || ''),
+         providerresponse: JSON.stringify(payoutRes.providerResponse),
+         processingstatus: nextStatus,
