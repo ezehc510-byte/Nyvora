@@ -1,0 +1,367 @@
+@@ -13676,7 +14487,7 @@ async function startServer() {
+     return res.json({ ok: true, submissions: mySubmissions });
+   });
+ 
+-  // Owner Withdrawals Endpoints (PaymentService + Afriex payout readiness gated)
++  // Owner Withdrawals Endpoints (PaymentService + Paystack Transfers readiness gated)
+   app.get('/api/v1/owner/withdrawals', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
+     const cfg = await getOrInitPlatformConfig();
+     const paymentService = getPaymentService();
+@@ -13702,7 +14513,7 @@ async function startServer() {
+           code: 'payment_integration_disabled',
+           message:
+             readiness.readinessIssues[0] ||
+-            'Owner payouts are disabled until Afriex keys and server ledger are active.',
++            'Owner payouts are disabled until Paystack keys, transfers and the server ledger are active.',
+           readinessIssues: readiness.readinessIssues,
+         },
+       });
+@@ -13788,7 +14599,7 @@ async function startServer() {
+         ok: false,
+         error: {
+           code: 'settlement_required',
+-          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from Afriex webhook.',
++          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from a Paystack transfer webhook.',
+         },
+       });
+     }
+@@ -13802,26 +14613,38 @@ async function startServer() {
+             code: 'payment_integration_disabled',
+             message:
+               readiness.readinessIssues[0] ||
+-              'Real-money payouts are disabled until Afriex keys and server ledger are active.',
++              'Real-money payouts are disabled until Paystack keys, transfers and the server ledger are active.',
+             readinessIssues: readiness.readinessIssues,
+           },
+         });
+       }
+ 
+-      // Call Afriex's real transaction/payout API
+-      const payoutRes = await callAfriexPayoutApi({
+-        withdrawalId: String(existing.withdrawalid || existing.id),
++      const payoutReference = String(existing.reference || existing.withdrawalid || existing.id);
++      if (String(existing.bankcode || '').startsWith('crypto:')) {
++        return res.status(400).json({
++          ok: false,
++          error: {
++            code: 'unsupported_payout_rail',
++            message: 'Crypto payouts are not supported. Use a Nigerian bank account for Paystack Transfers.',
++          },
++        });
++      }
++
++      // All withdrawals route through Paystack Transfers. Afriex payouts are disabled.
++      const payoutRes = await callPaystackTransferApi({
++        withdrawalId: payoutReference,
+         amountNgn: Number(existing.amountngn || 0),
+-        destinationAccount: String(existing.destination || existing.accountnumber || ''),
+-        bankCode: String(existing.bankcode || 'NG'),
++        destinationAccount: String(existing.accountnumber || existing.destination || ''),
++        bankCode: String(existing.bankcode || ''),
+         accountName: String(existing.accountname || 'Owner'),
++        idempotencyKey: payoutReference,
+         userId: String(existing.userid || ''),
+       });
+ 
+       const nextStatus = payoutRes.processingStatus; // 'processing' or 'failed'
+       await paymentService.updateOwnerWithdrawal(existing.id, {
+         status: nextStatus,
+-        afriexreference: payoutRes.afriexReference || null,
++        reference: payoutRes.reference || payoutReference,
+         recipientdetails: String(existing.destination || existing.accountnumber || ''),
+         providerresponse: JSON.stringify(payoutRes.providerResponse),
+         processingstatus: nextStatus,
+@@ -13830,23 +14653,33 @@ async function startServer() {
+       });
+       ownerDashboardCache = null;
+       await writeAuditLog({
+-        eventType: 'afriex_withdraw',
++        eventType: 'paystack_withdraw',
+         actorUserId: req.user!.id,
+         details: {
+           withdrawalId: existing.id,
+           status: nextStatus,
+-          afriexReference: payoutRes.afriexReference,
++          paystackReference: payoutRes.reference || payoutReference,
+           success: payoutRes.success,
+         },
+       });
++      if (payoutRes.errorCode === 'withdrawals_unavailable') {
++        return res.status(503).json({
++          ok: false,
++          withdrawalId: existing.id,
++          error: {
++            code: 'withdrawals_unavailable',
++            message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++          },
++        });
++      }
+       return res.json({
+         ok: true,
+         withdrawalId: existing.id,
+         status: nextStatus,
+         payoutResult: payoutRes,
+         message: payoutRes.success
+-          ? 'Afriex payout initiated successfully. Status set to processing, awaiting final webhook settlement.'
+-          : `Afriex payout API reported failure: ${payoutRes.errorMessage}`,
++          ? 'Paystack transfer initiated successfully. Status set to processing, awaiting final webhook settlement.'
++          : `Paystack Transfer API reported failure: ${payoutRes.errorMessage}`,
+       });
+     }
+ 
+diff --git a/server/fd53Client.ts b/server/fd53Client.ts
+index 0ff6d58..3c249b8 100644
+--- a/server/fd53Client.ts
++++ b/server/fd53Client.ts
+@@ -462,10 +462,14 @@ export async function callFd53<T = Record<string, unknown>>(
+ export async function fd53ListRows(
+   table: string,
+   bearerToken?: string,
+-  maxRows = 600
++  maxRows = 600,
++  filters?: Record<string, string>
+ ): Promise<{ ok: boolean; status: number; items: Fd53Row[]; raw: Record<string, unknown> }> {
+   const tokenKey = bearerToken ? hashKey(bearerToken).slice(0, 16) : 'anon';
+-  const baseCacheKey = `${table}::${tokenKey}`;
++  const filterQuery = filters && Object.keys(filters).length > 0
++    ? `&${new URLSearchParams(filters).toString()}`
++    : '';
++  const baseCacheKey = `${table}::${tokenKey}::${filterQuery}`;
+   const cached = tableCache.get(baseCacheKey);
+   const now = Date.now();
+ 
+@@ -493,7 +497,7 @@ export async function fd53ListRows(
+     const maxPages = Math.max(50, Math.ceil(maxRows / pageSize) + 2);
+     while (collected.length < maxRows && pageCount < maxPages) {
+       pageCount++;
+-      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}`, {
++      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}${filterQuery}`, {
+         method: 'GET',
+         bearerToken,
+       });
+
+diff --git a/server/gameBuilderSchema.ts b/server/gameBuilderSchema.ts
+index a140eae..8ba7230 100644
+--- a/server/gameBuilderSchema.ts
++++ b/server/gameBuilderSchema.ts
+@@ -23,6 +23,12 @@ export interface PrizeImageItem {
+   source?: PrizeImageSource | null;
+   caption?: string;
+   isPrimary?: boolean;
++  /** Image or video. Absent means image (legacy cards). */
++  mediaType?: 'image' | 'video' | null;
++  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
++  mimeType?: string | null;
++  /** Optional poster image shown before a video is played. */
++  posterUrl?: string | null;
+ }
+ 
+ export interface PrizeSpec {
+@@ -220,7 +226,7 @@ export function normalizePrizeImages(params: {
+       const url = rawItem.trim();
+       if (!url || seenUrls.has(url)) return;
+       seenUrls.add(url);
+-      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0 });
++      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0, mediaType: 'image', mimeType: null, posterUrl: null });
+       return;
+     }
+     if (typeof rawItem === 'object') {
+@@ -235,6 +241,9 @@ export function normalizePrizeImages(params: {
+         source: (obj.source as PrizeImageSource | null) || 'upload',
+         caption: obj.caption ? String(obj.caption).trim() : undefined,
+         isPrimary: Boolean(obj.isPrimary),
++        mediaType: (obj.mediaType === 'video' ? 'video' : (obj.mediaType === 'image' ? 'image' : (String(obj.mimeType || '').startsWith('video/') ? 'video' : 'image'))),
++        mimeType: obj.mimeType ? String(obj.mimeType).trim() : null,
++        posterUrl: obj.posterUrl ? String(obj.posterUrl).trim() : null,
+       });
+     }
+   };
+
+diff --git a/server/migrations/optionAMigration.ts b/server/migrations/optionAMigration.ts
+index 970b08f..4dc2106 100644
+--- a/server/migrations/optionAMigration.ts
++++ b/server/migrations/optionAMigration.ts
+@@ -822,6 +822,47 @@ export async function ensureGlobalSchemaOnFd53(): Promise<void> {
+       );
+       if (staffRes.transient) hadTransientFailure = true;
+ 
++      const staffInvitationsRes = await ensureTable(
++        existing,
++        'staff_invitations',
++        'Private one-time staff invitation links, payroll terms, and acceptance audit trail on FD53.',
++        'owner',
++        [
++          { name: 'invitationid', type: 'string', required: true },
++          { name: 'email', type: 'string', required: true },
++          { name: 'name', type: 'string', required: true },
++          { name: 'role', type: 'string', required: true },
++          { name: 'permissionsjson', type: 'json' },
++          { name: 'teamconditions', type: 'string' },
++          { name: 'jobdescription', type: 'string' },
++          { name: 'workdutiesjson', type: 'json' },
++          { name: 'workschedule', type: 'string' },
++          { name: 'salaryngn', type: 'number' },
++          { name: 'salarycurrency', type: 'string' },
++          { name: 'paydayrule', type: 'string' },
++          { name: 'firstmonthrule', type: 'string' },
++          { name: 'initialstatus', type: 'string' },
++          { name: 'requiretermsapproval', type: 'boolean' },
++          { name: 'credentialmode', type: 'string' },
++          { name: 'hastemppassword', type: 'boolean' },
++          { name: 'tokenhash', type: 'string', required: true },
++          { name: 'temppasswordhash', type: 'string' },
++          { name: 'linkedstaffid', type: 'string' },
++          { name: 'linkeduserid', type: 'string' },
++          { name: 'status', type: 'string', required: true },
++          { name: 'acceptedat', type: 'datetime' },
++          { name: 'acceptedchecksjson', type: 'json' },
++          { name: 'accepteddevicehint', type: 'string' },
++          { name: 'activatedat', type: 'datetime' },
++          { name: 'roleassignedat', type: 'datetime' },
++          { name: 'expiresat', type: 'datetime', required: true },
++          { name: 'invitedby', type: 'string' },
++          { name: 'createdat', type: 'datetime', required: true },
++          { name: 'updatedat', type: 'datetime', required: true },
++        ]
++      );
++      if (staffInvitationsRes.transient) hadTransientFailure = true;
++
+       await seedDefaultOwnerModulesAndGameTypes();
+ 
+       if (!hadTransientFailure) {
+@@ -1588,7 +1629,7 @@ export async function runOptionAMigrationIfNeeded(): Promise<MigrationReport | n
+         prizeamount: spec.prizePoolNgn,
+         totalnumbers: 100,
+         status: 'active',
+-        createdat: now,
++        createdat: Date.now(),
+       });
+       if (!cardRes.ok) continue;
+       const cardRow = unwrapFd53Row((cardRes.data?.data as Fd53RawRow) || {});
+@@ -1638,7 +1679,7 @@ export async function runOptionAMigrationIfNeeded(): Promise<MigrationReport | n
+         prizeamount: MEGA_JACKPOT_SPEC.firstPrizeNgn + MEGA_JACKPOT_SPEC.secondPrizeNgn,
+         totalnumbers: MEGA_JACKPOT_SPEC.totalNumbers,
+         status: 'active',
+-        createdat: now,
++        createdat: Date.now(),
+       });
+       if (megaCardRes.ok) {
+         const megaRow = unwrapFd53Row((megaCardRes.data?.data as Fd53RawRow) || {});
+
+diff --git a/server/paymentReadiness.ts b/server/paymentReadiness.ts
+index 93d4a7a..eb731c9 100644
+--- a/server/paymentReadiness.ts
++++ b/server/paymentReadiness.ts
+@@ -1,4 +1,8 @@
+ import { getActiveFd53Config } from './fd53SystemCheck.ts';
++import {
++  getPaystackPayoutState,
++  PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
++} from './paystackPayoutGuard.ts';
+ import { getPaymentService, resolvePaymentBackendId, type PaymentBackendId } from './payments/paymentService.ts';
+ 
+ export interface PaymentRailReadinessReport {
+@@ -30,6 +34,8 @@ export interface PaymentRailReadinessReport {
+   paystackReady: boolean;
+   depositsEnabled: boolean;
+   withdrawalsEnabled: boolean;
++  withdrawalsBlocked: boolean;
++  withdrawalsMessage: string | null;
+   readinessIssues: string[];
+   webhooks: {
+     afriexUrl: string | null;
+@@ -137,18 +143,22 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
+ 
+   const webhookGatePassed = paymentBackendProvider === 'fd53' ? publicWebhookHttpsReady : true;
+ 
+-  const afriexReady = isMockMode
+-    ? storageHealthy
+-    : Boolean(storageHealthy && afriexApiKeyConfigured && afriexWebhookKeyConfigured && webhookGatePassed);
++  // Afriex is permanently disabled: Paystack handles every deposit and withdrawal.
++  const afriexReady = false;
+   const paystackReady = isMockMode
+     ? storageHealthy
+     : Boolean(storageHealthy && paystackSecretConfigured && paystackWebhookConfigured && webhookGatePassed);
+ 
+-  const depositsEnabled = isMockMode ? storageHealthy : (afriexReady || paystackReady);
+-  // Withdrawals temporarily routed through Paystack (Afriex payout disabled)
+-  const withdrawalsEnabled = isMockMode ? storageHealthy : paystackReady;
++  // Paystack is the only live deposit and withdrawal rail. Afriex is disabled.
++  // Deposits stay fully enabled; Starter Business payouts are blocked separately.
++  const depositsEnabled = isMockMode ? storageHealthy : paystackReady;
++  const payoutState = getPaystackPayoutState();
++  const withdrawalsBlocked = !isMockMode && payoutState.blocked;
++  const withdrawalsEnabled = (isMockMode ? storageHealthy : paystackReady) && !withdrawalsBlocked;
+ 
+   const readinessIssues: string[] = [];
++  // Deposit-related issues are collected first so deposit availability and its
++  // error messages are never masked by the withdrawal (Transfers) upgrade notice.
+   if (paymentBackendProvider === 'fd53') {
+     if (!fd53Configured) readinessIssues.push('FD53_API_KEY is not configured');
+     else if (!fd53Reachable) readinessIssues.push('FD53 payment backend /health is currently unreachable');
+@@ -166,6 +176,11 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
+       'Public unauthenticated HTTPS webhook URL (PUBLIC_WEBHOOK_BASE_URL or production APP_URL) is not active'
+     );
+   }
++  // Withdrawal (Transfers) upgrade notice is appended LAST so it never masks
++  // deposit availability or deposit error messages. Deposits do not depend on it.
++  if (withdrawalsBlocked) {
++    readinessIssues.push(PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE);
++  }
+ 
+   return {
+     paymentBackendProvider,
+@@ -184,6 +199,8 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
+     paystackReady,
+     depositsEnabled,
+     withdrawalsEnabled,
++    withdrawalsBlocked,
++    withdrawalsMessage: withdrawalsBlocked ? PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE : null,
+     readinessIssues,
+     webhooks: {
+       afriexUrl: publicWebhookBaseUrl ? `${publicWebhookBaseUrl}/api/v1/webhooks/afriex` : null,
+@@ -220,35 +237,22 @@ export async function buildDynamicPaymentProviders(): Promise<{
+       settlementMode: 'instant_internal',
+     },
+     {
+-      id: 'afriex',
+-      name: isAiStudio ? 'Afriex Global Rail' : 'Afriex Global Rail (FD53)',
+-      subtitle: readiness.depositsEnabled
+-        ? `Live deposits & withdrawals via ${backendLabel} + signed verification`
+-        : reasonText,
+-      supportedCurrencies: ['*'],
+-      supportsDeposits: readiness.depositsEnabled,
+-      supportsDirectCheckout: false,
+-      supportsWithdrawals: false,
+-      configured: readiness.depositsEnabled,
+-      settlementMode: 'rail_intent',
+-    },
+-  ];
+-
+-  if (readiness.paystackSecretConfigured || readiness.paystackReady) {
+-    providers.push({
+       id: 'paystack',
+-      name: isAiStudio ? 'Paystack Checkout' : 'Paystack Checkout (FD53)',
++      name: isAiStudio ? 'Paystack' : 'Paystack (FD53)',
+       subtitle: readiness.paystackReady
+-        ? 'Verified card & bank transfer deposits via Paystack'
+-        : reasonText,
+-      supportedCurrencies: ['NGN', 'USD', 'GHS', 'ZAR', 'KES'],
++        ? 'Verified Paystack deposits and Paystack Transfers withdrawals'
++        : readiness.withdrawalsBlocked
++          ? PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE
++          : reasonText,
++      supportedCurrencies: ['NGN'],
+       supportsDeposits: readiness.paystackReady,
+       supportsDirectCheckout: false,
+       supportsWithdrawals: readiness.withdrawalsEnabled,
+       configured: readiness.paystackReady,
+       settlementMode: 'rail_intent',
+-    });
+-  }
++    },
++  ];
+ 
++  // Afriex is disabled: it is deliberately not advertised to users.
+   return { providers, readiness };
+ }
