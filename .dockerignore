@@ -6,7 +6,6 @@ dist
 data
 uploads
 .git
-.aistudio
 flutter_app
 *.log
 *.db
