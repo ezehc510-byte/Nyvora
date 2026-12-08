@@ -3,8 +3,9 @@
 
 The web client's 30s boot watchdog POSTs the stalled stage to
 `/api/v1/boot-report`. The route logs `NYVORA_BOOT_HANG` and appends a durable
-copy to `/tmp/nyvora-boot-hangs.log`, so the hosting guardian can alert on a
-stalled startup even when instance stdout is not persisted.
+copy to `boot-hangs.log` in the app's own work directory (the runner starts each
+instance in a private /tmp mount namespace, so /tmp is not visible to the
+hosting guardian).
 
 Idempotent: safe to run on every build.
 """
@@ -33,10 +34,10 @@ ROUTE = """  // Boot diagnostics: the web client reports a stalled startup so th
       at: new Date().toISOString(),
     });
     console.log('NYVORA_BOOT_HANG', record);
-    // Durable copy on the shared volume so the hosting guardian can alert on it
-    // even when instance stdout is not persisted to the deployment log.
+    // Durable copy beside the app so the hosting guardian can alert on it even
+    // when instance stdout is not persisted to the deployment log.
     try {
-      fs.appendFileSync('/tmp/nyvora-boot-hangs.log', `${record}\n`);
+      fs.appendFileSync(`${process.cwd()}/boot-hangs.log`, record + String.fromCharCode(10));
     } catch {
       /* diagnostics must never break the request */
     }
@@ -51,7 +52,7 @@ def main() -> int:
         print("[boot_report] ERROR: server.ts not found", file=sys.stderr)
         return 1
     text = SERVER.read_text()
-    if "NYVORA_BOOT_HANG" in text:
+    if "boot-hangs.log" in text:
         print("[boot_report] boot-report route already present")
         return 0
     needle = "  app.get('/healthz', handleHealthz);"
