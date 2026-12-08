@@ -10,11 +10,15 @@ Two regressions this guard exists to stop:
    (`Cannot read properties of undefined (reading 'defaultPermissions')`), React
    never mounts and the static splash in index.html stays on screen forever.
 
-2. Nothing bounded the boot sequence: if any startup promise stalls the splash
-   spins without an error, a retry or an escape hatch.
+2. The same patch dropped the `useState<` opener from a hook declaration,
+   leaving `const [x, setX] = 'idle' | ... >('idle')`, which evaluates to `0`
+   and throws `0 is not iterable` while the shell renders.
 
-The script repairs (1) idempotently, installs the watchdog for (2), and then
-verifies the result so a broken bundle fails the build instead of going live.
+It also bounds the boot sequence so a stalled promise can never leave the
+splash on screen without an error, a retry and an escape hatch.
+
+The script repairs all of it idempotently and then verifies the result, so a
+broken bundle fails the build instead of going live.
 """
 
 from __future__ import annotations
@@ -30,6 +34,10 @@ TYPES = SRC / "types/nyvora.ts"
 TEMPLATES = SRC / "lib/staffRoleTemplates.ts"
 SHELL = SRC / "components/NyvoraMobileShell.tsx"
 INDEX = ROOT / "index.html"
+
+HOOK_DECL = re.compile(
+    r"(const \[[A-Za-z_$][\w$]*, [A-Za-z_$][\w$]*\] =)\n(\s*)((?:'[^']*'\s*\|\s*)+'[^']*')\n(\s*)>\("
+)
 
 AMBASSADOR_BLOCK = """  ambassador: {
     role: 'ambassador',
@@ -291,6 +299,24 @@ def ensure_shell_watchdog() -> None:
         write(SHELL, text)
 
 
+def ensure_hook_generics() -> None:
+    """Repair hook declarations the feature patch left without `useState<`.
+
+    The patch removed the `useState<` opener from one declaration, leaving
+    `const [x, setX] = 'idle' | 'resolving' | ... >('idle')`. That expression
+    evaluates to the number 0 and then fails as `0 is not iterable` while the
+    component renders.
+    """
+    text = read(SHELL)
+    fixed, count = HOOK_DECL.subn(
+        lambda m: f"{m.group(1)} useState<\n{m.group(2)}{m.group(3)}\n{m.group(4)}>(",
+        text,
+    )
+    if count:
+        write(SHELL, fixed)
+        print(f"[build_guard] restored useState< on {count} declaration(s)")
+
+
 def ensure_index_guard() -> None:
     text = read(INDEX)
     changed = False
@@ -334,6 +360,8 @@ def verify() -> None:
         fail("ASSIGNABLE_STAFF_ROLES is missing ambassador")
     if "BOOT_WATCHDOG_MS" not in shell or "Continue anyway" not in shell:
         fail("the startup watchdog is missing from NyvoraMobileShell")
+    if HOOK_DECL.search(shell):
+        fail("a hook declaration is still missing its useState< opener")
     if "nyvora-boot-status" not in index or "Startup hang guard" not in index:
         fail("index.html has no static splash guard")
 
@@ -362,6 +390,7 @@ def main() -> int:
     ensure_ambassador_type()
     ensure_ambassador_template()
     ensure_shell_watchdog()
+    ensure_hook_generics()
     ensure_index_guard()
     verify()
     return 0
