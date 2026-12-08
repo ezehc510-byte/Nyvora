@@ -2,9 +2,9 @@
 """Install the startup-hang report endpoint into the Nyvora server.
 
 The web client's 30s boot watchdog POSTs the stalled stage to
-`/api/v1/boot-report`. The route logs a single `NYVORA_BOOT_HANG` line so a
-stalled startup is visible in the deployment log (and to the hosting guardian)
-instead of only inside one user's browser console.
+`/api/v1/boot-report`. The route logs `NYVORA_BOOT_HANG` and appends a durable
+copy to `/tmp/nyvora-boot-hangs.log`, so the hosting guardian can alert on a
+stalled startup even when instance stdout is not persisted.
 
 Idempotent: safe to run on every build.
 """
@@ -25,16 +25,21 @@ ROUTE = """  // Boot diagnostics: the web client reports a stalled startup so th
       string,
       unknown
     >;
-    console.log(
-      'NYVORA_BOOT_HANG',
-      JSON.stringify({
-        stage: body.stage ?? null,
-        screen: body.screen ?? null,
-        waitedMs: body.waitedMs ?? null,
-        userAgent: typeof body.userAgent === 'string' ? body.userAgent.slice(0, 200) : null,
-        at: new Date().toISOString(),
-      })
-    );
+    const record = JSON.stringify({
+      stage: body.stage ?? null,
+      screen: body.screen ?? null,
+      waitedMs: body.waitedMs ?? null,
+      userAgent: typeof body.userAgent === 'string' ? body.userAgent.slice(0, 200) : null,
+      at: new Date().toISOString(),
+    });
+    console.log('NYVORA_BOOT_HANG', record);
+    // Durable copy on the shared volume so the hosting guardian can alert on it
+    // even when instance stdout is not persisted to the deployment log.
+    try {
+      fs.appendFileSync('/tmp/nyvora-boot-hangs.log', `${record}\n`);
+    } catch {
+      /* diagnostics must never break the request */
+    }
     res.status(202).json({ ok: true });
   });
 
