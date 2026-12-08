@@ -1,7 +1,6 @@
 import React from 'react';
 
-export const NYVORA_OFFICIAL_LOGO_URL =
-  '/assets/aistudio/file_00000000f35081f49c24e8f30329f63d_bd38492f.png';
+export const NYVORA_OFFICIAL_LOGO_URL = '/assets/images/nyvora-logo.png';
 
 interface NyvoraLogoProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';

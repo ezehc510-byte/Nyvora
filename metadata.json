@@ -1,6 +1,0 @@
-{
-  "name": "Nyvora",
-  "description": "Cross-platform Flutter mobile card game & real-time chatroom platform powered by FD53 backend architecture.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
