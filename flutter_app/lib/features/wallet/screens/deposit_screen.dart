@@ -15,7 +15,7 @@ class DepositScreen extends ConsumerStatefulWidget {
 class _DepositScreenState extends ConsumerState<DepositScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountCtrl = TextEditingController(text: '5000');
-  String _method = 'afriex';
+  String _method = 'paystack';
   String? _idempotencyKey;
   PaymentIntentModel? _pendingIntent;
   bool _loading = false;
@@ -86,7 +86,7 @@ class _DepositScreenState extends ConsumerState<DepositScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Deposit still awaiting settlement from live Afriex API. Complete checkout first.',
+                'Deposit still awaiting settlement from Paystack. Complete checkout first.',
               ),
             ),
           );
@@ -130,9 +130,7 @@ class _DepositScreenState extends ConsumerState<DepositScreen> {
         const <PaymentProviderModel>[];
     final selectedMethod = providers.any((p) => p.id == _method)
         ? _method
-        : (providers.any((p) => p.id == 'afriex')
-            ? 'afriex'
-            : (providers.isNotEmpty ? providers.first.id : 'afriex'));
+        : (providers.isNotEmpty ? providers.first.id : 'paystack');
     final presets = currency == 'NGN'
         ? const ['1000', '2500', '5000', '25000']
         : const ['10', '25', '50', '100'];
@@ -215,12 +213,9 @@ class _DepositScreenState extends ConsumerState<DepositScreen> {
                     : const [
                         DropdownMenuItem(
                             value: 'paystack', child: Text('Paystack')),
-                        DropdownMenuItem(
-                            value: 'afriex', child: Text('Afriex Global FX')),
-                        DropdownMenuItem(value: 'stripe', child: Text('Stripe')),
                       ],
                 onChanged: (v) => setState(() {
-                  _method = v ?? 'afriex';
+                  _method = v ?? 'paystack';
                   _idempotencyKey = null;
                   _pendingIntent = null;
                 }),
@@ -300,9 +295,7 @@ class _DepositScreenState extends ConsumerState<DepositScreen> {
                                           strokeWidth: 2),
                                     )
                                   : Text(
-                                      _pendingIntent!.provider == 'afriex'
-                                          ? 'Verify Status'
-                                          : 'Confirm Deposit',
+                                      'Confirm Deposit',
                                     ),
                             ),
                           ),

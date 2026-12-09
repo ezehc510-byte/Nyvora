@@ -7,8 +7,8 @@ import {
   setDoc,
   type DocumentData,
 } from 'firebase/firestore';
-import lexusExteriorImg from '../assets/images/lexus_rx350_exterior_1795162776713.jpg';
-import lexusInteriorImg from '../assets/images/lexus_rx350_interior_1795162777365.jpg';
+import lexusExteriorImg from '../assets/images/lexus-rx350-exterior.jpg';
+import lexusInteriorImg from '../assets/images/lexus-rx350-interior.jpg';
 import {
   DEFAULT_KYC_THRESHOLD_NGN,
   resolveCountryRuleFromMap,

@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FlutterStudioPanel } from './components/FlutterStudioPanel';
 import { NyvoraLogo } from './components/NyvoraLogo';
 import { NyvoraMobileShell } from './components/NyvoraMobileShell';
+import { LanguageProvider } from './i18n/LanguageProvider';
 import type { MobileScreen } from './types/nyvora';
 
 type StudioTab = 'app' | 'code' | 'api' | 'release';
@@ -113,11 +114,13 @@ export default function App() {
                   title="Mobile View Error"
                   onReset={() => setMobileScreen('home')}
                 >
-                  <NyvoraMobileShell
-                    activeScreen={mobileScreen}
-                    onScreenChange={setMobileScreen}
-                    platformPreview={platformPreview}
-                  />
+                  <LanguageProvider>
+                    <NyvoraMobileShell
+                      activeScreen={mobileScreen}
+                      onScreenChange={setMobileScreen}
+                      platformPreview={platformPreview}
+                    />
+                  </LanguageProvider>
                 </ErrorBoundary>
               </div>
             </div>

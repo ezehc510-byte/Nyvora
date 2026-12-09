@@ -313,9 +313,9 @@ async function runPaymentWebhookTests() {
   );
 
   // -------------------------------------------------------------------
-  // TEST SET 5: AISTUDIO SQLITE PAYMENT PROVIDER & ATOMIC DEBITS
+  // TEST SET 5: SQLITE PAYMENT PROVIDER & ATOMIC DEBITS
   // -------------------------------------------------------------------
-  console.log('\n--- TEST SET 5: AISTUDIO SQLITE PROVIDER & ATOMIC DEBITS ---');
+  console.log('\n--- TEST SET 5: SQLITE PROVIDER & ATOMIC DEBITS ---');
 
   const paymentService = getPaymentService();
   assert(

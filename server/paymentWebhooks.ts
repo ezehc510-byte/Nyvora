@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import { getPaymentService } from './payments/paymentService.ts';
+import { listPaystackBanks } from './paystackBanks.ts';
+import {
+  getPaystackPayoutState,
+  notePaystackPayoutFailure,
+  PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+} from './paystackPayoutGuard.ts';
 import { writeAuditLog } from './reservationService.ts';
 
 /**
@@ -318,7 +324,7 @@ export async function callAfriexPayoutApi(params: AfriexPayoutParams): Promise<A
 
 /**
  * 4. DEPOSIT VERIFICATION & ATOMIC LEDGER CREDITING (Paystack)
- * Persists via active PaymentService (Google AI Studio SQLite or FD53).
+ * Persists via the active PaymentService (SQLite ledger or FD53).
  */
 export async function processPaystackWebhookEvent(
   payload: Record<string, unknown>
@@ -326,26 +332,108 @@ export async function processPaystackWebhookEvent(
   const paymentService = getPaymentService();
   const event = String(payload.event || '');
 
-  // Paystack Transfer webhook reconciliation (withdrawals routed through Paystack)
+  // Paystack Transfer webhook reconciliation. Every withdrawal uses Paystack Transfers.
   if (event.toLowerCase().startsWith('transfer.')) {
     const data = (payload.data && typeof payload.data === 'object' ? payload.data : {}) as Record<string, unknown>;
     const reference = String(data.reference || data.transfer_code || '').trim();
     const providerStatus = String(data.status || '').toLowerCase();
-    const isSuccess = event.toLowerCase() === 'transfer.success' || ['success', 'successful'].includes(providerStatus);
-    const isFailure = event.toLowerCase() === 'transfer.failed' || event.toLowerCase() === 'transfer.reversed' || ['failed', 'reversed'].includes(providerStatus);
+    const eventLower = event.toLowerCase();
+    const isReversed = eventLower === 'transfer.reversed' || providerStatus === 'reversed';
+    const isSuccess = eventLower === 'transfer.success' || ['success', 'successful'].includes(providerStatus);
+    const isFailure =
+      eventLower === 'transfer.failed' || isReversed || ['failed', 'reversed'].includes(providerStatus);
     const now = new Date().toISOString();
 
+    if (!reference) {
+      return {
+        ok: false,
+        status: 'missing_reference',
+        credited: false,
+        message: 'No reference in Paystack transfer webhook',
+      };
+    }
+
+    const eventKey = `paystack:${eventLower}:${reference}`;
+    if (await paymentService.hasProcessedWebhookEvent(eventKey)) {
+      return {
+        ok: true,
+        status: 'duplicate_event_ignored',
+        credited: false,
+        message: `Paystack ${eventLower} for ${reference} was already processed.`,
+      };
+    }
+
+    let ownerUpdated = false;
+    let intentUpdated = false;
+    let walletUpdated = false;
+    let ledgerReversed = false;
+
+    // Owner payouts: reconcile the owner_withdrawals row by its Paystack reference.
+    try {
+      const ownerWd = await paymentService.findOwnerWithdrawal(reference);
+      if (ownerWd) {
+        const basePatch = {
+          reference,
+          providerresponse: JSON.stringify(payload),
+          updatedat: now,
+        };
+        if (isSuccess) {
+          await paymentService.updateOwnerWithdrawal(ownerWd.id, {
+            ...basePatch,
+            status: 'paid',
+            processingstatus: 'completed',
+            finalsettlementstatus: 'settled',
+          });
+        } else if (isFailure) {
+          await paymentService.updateOwnerWithdrawal(ownerWd.id, {
+            ...basePatch,
+            status: 'failed',
+            processingstatus: isReversed ? 'reversed' : 'failed',
+            finalsettlementstatus: 'failed',
+          });
+        }
+        ownerUpdated = true;
+      }
+    } catch {
+      // Owner reconciliation is best-effort; player reconciliation still runs.
+    }
+
+    // Player payouts: update the intent, the wallet transaction and the NGN ledger.
     try {
       const wdIntent = await paymentService.findPaymentIntentByIdOrRef(reference);
       if (wdIntent && wdIntent.purpose === 'withdraw') {
         const wdUser = String(wdIntent.userid || '');
         const wdAmt = Number(wdIntent.canonicalamountngn || 0);
+        let walletTxId = '';
+        if (wdUser) {
+          const ledger = await paymentService.listLedgerEntries(wdUser).catch(() => []);
+          const debit = ledger.find(
+            (l) => l.idempotencykey === `wd_${String(wdIntent.idempotencykey || '')}`
+          );
+          walletTxId = String(debit?.txid || '');
+        }
+
         if (isSuccess) {
           await paymentService.updatePaymentIntent(wdIntent.id, { status: 'settled', updatedat: now });
+          if (walletTxId) {
+            await paymentService.patchWalletTransaction(walletTxId, { status: 'completed' });
+            walletUpdated = true;
+          }
         } else if (isFailure) {
-          await paymentService.updatePaymentIntent(wdIntent.id, { status: 'failed', updatedat: now });
+          await paymentService.updatePaymentIntent(wdIntent.id, {
+            status: isReversed ? 'reversed' : 'failed',
+            updatedat: now,
+          });
+          if (walletTxId) {
+            await paymentService.patchWalletTransaction(walletTxId, { status: 'failed' });
+            walletUpdated = true;
+          }
           if (wdUser && wdAmt > 0) {
-            await paymentService.insertLedgerEntry({
+            // Same key as the immediate-failure reversal, so a later webhook cannot double-credit.
+            const idempotencyKey = wdIntent.idempotencykey
+              ? `rev_wd_${String(wdIntent.idempotencykey)}`
+              : `rev_ps_${reference}`;
+            const reversal = await paymentService.insertLedgerEntry({
               txid: `rev_${reference}`,
               userid: wdUser,
               entrytype: 'withdraw_reversal',
@@ -354,22 +442,58 @@ export async function processPaystackWebhookEvent(
               displaycurrency: 'NGN',
               displayamount: wdAmt,
               fxrate: 1,
-              idempotencykey: `rev_ps_${reference}`,
-              description: `Reversal of failed Paystack transfer ${reference}`,
+              idempotencykey: idempotencyKey,
+              provider: 'paystack',
+              providerreference: reference,
+              description: `Reversal of ${isReversed ? 'reversed' : 'failed'} Paystack transfer ${reference}`,
               status: 'successful',
               createdat: now,
             });
+            ledgerReversed = Boolean(reversal.ok && !reversal.duplicate);
           }
         }
+        intentUpdated = true;
       }
-    } catch {
-      // non-fatal
+    } catch (err) {
+      await writeAuditLog({
+        eventType: 'payment_failed',
+        actorUserId: 'paystack_webhook',
+        details: {
+          provider: 'paystack',
+          reference,
+          event,
+          providerStatus,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }).catch(() => {});
+      return {
+        ok: false,
+        status: 'reconciliation_failed',
+        credited: false,
+        message: `Paystack transfer ${reference} could not be reconciled: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      };
     }
+
+    await paymentService.markWebhookEventProcessed(eventKey, 'paystack', reference);
 
     await writeAuditLog({
       eventType: isSuccess ? 'payout' : isFailure ? 'payment_failed' : 'withdraw',
       actorUserId: 'paystack_webhook',
-      details: { provider: 'paystack', reference, isSuccess, isFailure, event, providerStatus },
+      details: {
+        provider: 'paystack',
+        reference,
+        isSuccess,
+        isFailure,
+        isReversed,
+        event,
+        providerStatus,
+        ownerUpdated,
+        intentUpdated,
+        walletUpdated,
+        ledgerReversed,
+      },
     }).catch(() => {});
 
     return {
@@ -379,7 +503,7 @@ export async function processPaystackWebhookEvent(
       message: isSuccess
         ? `Paystack transfer ${reference} settled.`
         : isFailure
-          ? `Paystack transfer ${reference} failed; funds reversed.`
+          ? `Paystack transfer ${reference} ${isReversed ? 'reversed' : 'failed'}; wallet funds reversed.`
           : `Paystack transfer webhook (${providerStatus || event}) acknowledged for ${reference}.`,
     };
   }
@@ -897,6 +1021,41 @@ export interface PaystackTransferResult {
   finalSettlementStatus: 'pending' | 'failed';
   providerResponse: Record<string, unknown>;
   errorMessage?: string;
+  errorCode?: 'withdrawals_unavailable';
+}
+
+const PAYSTACK_BANK_ALIASES: Record<string, string> = {
+  gtbank: '058', gtb: '058', guarantytrust: '058', guarantytrustbank: '058',
+  access: '044', accessbank: '044', zenith: '057', zenithbank: '057',
+  uba: '033', unitedbankforafrica: '033', first: '011', firstbank: '011',
+  opay: '999992', palmpay: '999991', moniepoint: '50515', kuda: '50211',
+  wema: '035', wemabank: '035', fidelity: '070', fidelitybank: '070',
+  union: '032', unionbank: '032', sterling: '232', stanbic: '221',
+  stanbicibtc: '221', ecobank: '050', polaris: '076', providus: '101',
+  fcmb: '214', unity: '215', unitybank: '215', heritage: '030',
+  keystone: '082', suntrust: '100', jaiz: '301', citi: '023',
+  globus: '103', parallax: '104', sparkle: '51310', fairmoney: '51318',
+  carbon: '565', rubies: '125', titan: '102', vfd: '566', nownow: '583',
+  pocketapp: '597', safehaven: '50517', premiumtrust: '105',
+  standardchartered: '068', signature: '106', coronation: '559',
+  optimus: '107', lotus: '303', nova: '590', paga: '100002',
+};
+
+function normalizePaystackBankName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\(.*?\)/g, '')
+    .replace(/\b(bank|plc|ltd|limited|nigeria|ng)\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function resolveBankFromDestination(destination: string): { accountNumber: string; bankName: string } {
+  const raw = destination.trim();
+  const match = raw.match(/^(.*?)[\s,;|/:\-]+(\d{6,20})$/);
+  if (match) {
+    return { bankName: match[1].trim(), accountNumber: match[2] };
+  }
+  return { bankName: '', accountNumber: raw.replace(/\s+/g, '') };
 }
 
 export async function callPaystackTransferApi(params: PaystackTransferParams): Promise<PaystackTransferResult> {
@@ -911,8 +1070,66 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
     };
   }
 
+  const payoutState = getPaystackPayoutState();
+  if (payoutState.blocked) {
+    return {
+      success: false,
+      processingStatus: 'failed',
+      finalSettlementStatus: 'failed',
+      providerResponse: { error: 'paystack_starter_business', detectedAt: payoutState.detectedAt },
+      errorCode: 'withdrawals_unavailable',
+      errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+    };
+  }
+
   const reference = params.idempotencyKey || params.withdrawalId;
   const amountKobo = Math.round(params.amountNgn * 100);
+  const { accountNumber, bankName } = resolveBankFromDestination(params.destinationAccount);
+  let bankCode = String(params.bankCode || '').trim();
+
+  if (!/^\d{6,20}$/.test(accountNumber)) {
+    return {
+      success: false,
+      processingStatus: 'failed',
+      finalSettlementStatus: 'failed',
+      providerResponse: { error: 'Invalid account number', destination: params.destinationAccount },
+      errorMessage: 'Enter a valid bank account number. Example: GTBank 0123456789',
+    };
+  }
+
+  if (!/^\d{3,6}$/.test(bankCode)) {
+    const normalizedName = normalizePaystackBankName(bankName);
+    bankCode = PAYSTACK_BANK_ALIASES[normalizedName] || '';
+    if (!bankCode && normalizedName) {
+      try {
+        const { banks } = await listPaystackBanks();
+        const exact = banks.find(
+          (b) => normalizePaystackBankName(b.name) === normalizedName || b.code === bankName
+        );
+        const partial =
+          exact ||
+          banks.find((b) => {
+            const candidate = normalizePaystackBankName(b.name);
+            return candidate.length >= 4 && normalizedName.length >= 4 &&
+              (candidate.includes(normalizedName) || normalizedName.includes(candidate));
+          });
+        bankCode = partial?.code || '';
+      } catch {
+        bankCode = '';
+      }
+    }
+    if (!/^\d{3,6}$/.test(bankCode)) {
+      return {
+        success: false,
+        processingStatus: 'failed',
+        finalSettlementStatus: 'failed',
+        providerResponse: { error: 'Unresolved bank', destination: params.destinationAccount },
+        errorMessage: bankName
+          ? `Could not resolve "${bankName}" to a Paystack bank code. Enter the bank name and account number, e.g. Access Bank 0123456789.`
+          : 'Enter the bank name and account number, e.g. GTBank 0123456789.',
+      };
+    }
+  }
 
   try {
     // 1. Create transfer recipient
@@ -926,19 +1143,32 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
       body: JSON.stringify({
         type: 'nuban',
         name: params.accountName || 'Nyvora Recipient',
-        account_number: params.destinationAccount,
-        bank_code: params.bankCode,
+        account_number: accountNumber,
+        bank_code: bankCode,
         currency: 'NGN',
       }),
     });
     const recipientJson = (await recipientRes.json().catch(() => ({}))) as Record<string, unknown>;
     if (!recipientRes.ok) {
+      const recipientMessage = String(
+        recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`
+      );
+      if (notePaystackPayoutFailure(recipientMessage)) {
+        return {
+          success: false,
+          processingStatus: 'failed',
+          finalSettlementStatus: 'failed',
+          providerResponse: recipientJson,
+          errorCode: 'withdrawals_unavailable',
+          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+        };
+      }
       return {
         success: false,
         processingStatus: 'failed',
         finalSettlementStatus: 'failed',
         providerResponse: recipientJson,
-        errorMessage: String(recipientJson.message || `Recipient creation failed (HTTP ${recipientRes.status})`),
+        errorMessage: recipientMessage,
       };
     }
     const recipientData = (recipientJson.data && typeof recipientJson.data === 'object' ? recipientJson.data : {}) as Record<string, unknown>;
@@ -974,12 +1204,25 @@ export async function callPaystackTransferApi(params: PaystackTransferParams): P
 
     const paystackOk = transferRes.ok && (transferJson.status === true || transferJson.status === undefined);
     if (!paystackOk || transferJson.error) {
+      const transferMessage = String(
+        transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`
+      );
+      if (notePaystackPayoutFailure(transferMessage)) {
+        return {
+          success: false,
+          processingStatus: 'failed',
+          finalSettlementStatus: 'failed',
+          providerResponse: transferJson,
+          errorCode: 'withdrawals_unavailable',
+          errorMessage: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+        };
+      }
       return {
         success: false,
         processingStatus: 'failed',
         finalSettlementStatus: 'failed',
         providerResponse: transferJson,
-        errorMessage: String(transferJson.message || transferData.message || `Paystack transfer rejected (HTTP ${transferRes.status})`),
+        errorMessage: transferMessage,
       };
     }
 

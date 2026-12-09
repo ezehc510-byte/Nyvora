@@ -33,9 +33,19 @@ import {
   type Fd53Row,
 } from './server/fd53Client.ts';
 import { runFd53SystemCheck } from './server/fd53SystemCheck.ts';
-import { sendStaffInvitationEmail, isEmailServiceConfigured } from './server/emailService.ts';
+import { listPaystackBanks } from './server/paystackBanks.ts';
 import {
-  callAfriexPayoutApi,
+  checkPaystackPayoutCapability,
+  PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+} from './server/paystackPayoutGuard.ts';
+import {
+  getMailFromHeader,
+  isEmailServiceConfigured,
+  sendPasswordResetEmail,
+  sendStaffInvitationEmail,
+} from './server/emailService.ts';
+import {
+  callPaystackTransferApi,
   processAfriexWebhookEvent,
   processPaystackWebhookEvent,
   resolveAfriexBaseUrl,
@@ -60,6 +70,13 @@ import {
   type MoneyDisplay,
 } from './server/currencyAndFx.ts';
 import { verifyFirebaseIdToken } from './server/firebaseAuthVerifier.ts';
+import {
+  DEFAULT_LANGUAGE,
+  languageFromAcceptHeader,
+  normalizeLanguage,
+  resolveLanguage,
+  supportedLanguagePayload,
+} from './src/i18n/index.ts';
 import {
   buildDynamicPaymentProviders,
   evaluatePaymentRailReadiness,
@@ -105,6 +122,7 @@ import {
   type ActiveReservationRecord,
 } from './server/reservationService.ts';
 import { CARD_TOTAL_SLOTS, getSymbolForNumber } from './src/lib/numberSymbols.ts';
+import { getStaffRoleTemplate } from './src/lib/staffRoleTemplates.ts';
 import {
   extractBackendErrorInfo,
   parseAuthSuccessPayload,
@@ -160,6 +178,7 @@ import {
 } from './server/cardFinancials.ts';
 import {
   ALL_STAFF_PERMISSIONS,
+  buildStaffOnboardingProgress,
   DELEGATABLE_STAFF_PERMISSIONS,
   findMatchingStaffRow,
   hashStaffPassword,
@@ -193,8 +212,8 @@ function createZipArchiver(options?: { zlib?: { level?: number } }): Archiver {
 
 const PORT = Number(process.env.PORT || 3000);
 const FLUTTER_ROOT = path.resolve(process.cwd(), 'flutter_app');
-const LEXUS_EXTERIOR_IMAGE = '/src/assets/images/lexus_rx350_exterior_1795162776713.jpg';
-const LEXUS_INTERIOR_IMAGE = '/src/assets/images/lexus_rx350_interior_1795162777365.jpg';
+const LEXUS_EXTERIOR_IMAGE = '/src/assets/images/lexus-rx350-exterior.jpg';
+const LEXUS_INTERIOR_IMAGE = '/src/assets/images/lexus-rx350-interior.jpg';
 
 let schemaInitialized = false;
 let schemaPromise: Promise<void> | null = null;
@@ -822,6 +841,8 @@ async function ensureRoundSecretOnFd53(
 interface UserPreferenceRecord {
   id?: string;
   userId: string;
+  /** Preferred language shared by every FD53 app. */
+  language: string;
   countryCode: string;
   currencyCode: string;
   ageVerified: boolean;
@@ -832,11 +853,39 @@ interface UserPreferenceRecord {
   updatedAt: string;
 }
 
+/**
+ * Preferred language lives in its own FD53 table so every FD53 app can read
+ * and write it without touching Nyvora's country/currency preference schema.
+ */
+async function getUserLanguageOnFd53(userId: string): Promise<string> {
+  const res = await fd53ListRows('user_languages', undefined, 5, { userid: userId });
+  const row = res.ok ? res.items.find((r) => String(r.userid) === userId) : undefined;
+  return row ? resolveLanguage(String(row.language || '')) : DEFAULT_LANGUAGE;
+}
+
+async function saveUserLanguageOnFd53(userId: string, language: string): Promise<void> {
+  const normalized = normalizeLanguage(language);
+  if (!normalized) return;
+  const res = await fd53ListRows('user_languages', undefined, 5, { userid: userId });
+  const row = res.ok ? res.items.find((r) => String(r.userid) === userId) : undefined;
+  const payload = { userid: userId, language: normalized, updatedat: new Date().toISOString() };
+  if (row?.id) {
+    await fd53PatchRow('user_languages', row.id, payload);
+  } else {
+    await fd53InsertRow('user_languages', payload);
+  }
+}
+
 async function getUserPreferenceOnFd53(
   userId: string,
   fallbackCountryCode: string
 ): Promise<UserPreferenceRecord> {
-  const res = await fd53ListRows('user_preferences', undefined, 500);
+  // Filter on the server: the table can hold more preferences than one page,
+  // and scanning a fixed page would silently miss users later in the table.
+  const [res, language] = await Promise.all([
+    fd53ListRows('user_preferences', undefined, 5, { userid: userId }),
+    getUserLanguageOnFd53(userId),
+  ]);
   const existing = res.ok ? res.items.find((r) => String(r.userid) === userId) : undefined;
   if (existing) {
     const spec = getCountrySpec(String(existing.countrycode || fallbackCountryCode));
@@ -844,6 +893,7 @@ async function getUserPreferenceOnFd53(
     return {
       id: existing.id,
       userId,
+      language,
       countryCode: spec.countryCode,
       currencyCode: curSpec.currencyCode,
       ageVerified: Boolean(existing.ageverified),
@@ -857,6 +907,7 @@ async function getUserPreferenceOnFd53(
   const spec = getCountrySpec(fallbackCountryCode);
   return {
     userId,
+    language,
     countryCode: spec.countryCode,
     currencyCode: spec.currencyCode,
     ageVerified: false,
@@ -901,6 +952,9 @@ async function upsertUserPreferenceOnFd53(
     await fd53PatchRow('user_preferences', current.id, payload);
   } else {
     await fd53InsertRow('user_preferences', payload);
+  }
+  if (patch.language !== undefined) {
+    await saveUserLanguageOnFd53(userId, patch.language);
   }
   return getUserPreferenceOnFd53(userId, nextCountry.countryCode);
 }
@@ -1149,6 +1203,7 @@ function normalizeUser(u: Record<string, unknown>) {
     pushEnabled: Boolean(
       (u.profile as Record<string, unknown> | undefined)?.pushEnabled ?? u.pushEnabled ?? true
     ),
+    language: normalizeLanguage(String(u.language || '')) ?? undefined,
     createdAt: u.createdAt,
   };
 }
@@ -1493,7 +1548,7 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(
     express.json({
-      limit: '10mb',
+      limit: '20mb',
       verify: (req, _res, buf) => {
         (req as Request & { rawBody?: Buffer }).rawBody = buf;
       },
@@ -1775,6 +1830,14 @@ async function startServer() {
     ws.on('message', (raw) => {
       try {
         const data = JSON.parse(raw.toString()) as { type?: string; payload?: Record<string, unknown> };
+        // Application heartbeat: keeps NAT/proxy paths warm and lets the client
+        // detect a half-open socket even when the room is quiet.
+        if (data.type === 'ping' || data.type === 'realtime:ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong', payload: { at: Date.now() } }));
+          }
+          return;
+        }
         if (data.type === 'room:join' && data.payload?.cardId) {
           const nextRoom = String(data.payload.cardId);
           if (currentCardId && roomSockets.has(currentCardId)) {
@@ -2408,6 +2471,42 @@ async function startServer() {
     return out;
   }
 
+  // Card revenue splits (platformShare / ownerShare / platformDeduction) are private financial data.
+  // They must never reach anonymous users, regular players, or staff without financial permissions.
+  const CARD_SHARE_FIELD_RE = /(platformShare|ownerShare|platformDeduction)/i;
+
+  function stripCardShareFields<T>(card: T): T {
+    if (!card || typeof card !== 'object' || Array.isArray(card)) return card;
+    const out: Record<string, unknown> = { ...(card as Record<string, unknown>) };
+    for (const key of Object.keys(out)) {
+      if (CARD_SHARE_FIELD_RE.test(key)) delete out[key];
+    }
+    const breakdown = out.financialBreakdown;
+    if (breakdown && typeof breakdown === 'object' && !Array.isArray(breakdown)) {
+      const clean: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(breakdown as Record<string, unknown>)) {
+        if (CARD_SHARE_FIELD_RE.test(key)) continue;
+        clean[key] = value;
+      }
+      out.financialBreakdown = clean;
+    }
+    return out as T;
+  }
+
+  function canViewCardFinancialShares(
+    viewer: { role?: string | null; permissions?: string[] | null; staffDisabled?: boolean | null } | null | undefined
+  ): boolean {
+    if (!viewer) return false;
+    if (viewer.role === 'owner') return true;
+    if (!viewer.role || viewer.role === 'player' || viewer.staffDisabled) return false;
+    const permissions = Array.isArray(viewer.permissions) ? viewer.permissions : [];
+    return ['view_financials', 'manage_pricing', 'manage_cards'].some((perm) => permissions.includes(perm));
+  }
+
+  function finalizeCardForViewer<T>(card: T, includeOwnerSecrets: boolean): T {
+    return includeOwnerSecrets ? card : stripCardShareFields(card);
+  }
+
   async function buildCardPayload(
     cardRow: Fd53Row,
     index: number,
@@ -2630,7 +2729,7 @@ async function startServer() {
         : undefined;
       const megaMeta = (lastMegaEvent?.eventdata as Record<string, unknown> | undefined) || {};
 
-      return {
+      return finalizeCardForViewer({
         id: cardId,
         cardType: 'mega_jackpot' as const,
         showcaseStyle,
@@ -2664,6 +2763,12 @@ async function startServer() {
         eligibilityReason,
         hasInviteCode,
         ...(includeOwnerSecrets ? { inviteCode: hasInviteCode ? String(createdMeta.inviteCode) : null } : {}),
+        ...(includeOwnerSecrets
+          ? {
+              platformShare: Number(createdMeta.platformShare ?? megaFinancials.platformShareNgn ?? 0),
+              ownerShare: Number(createdMeta.ownerShare ?? 0),
+            }
+          : {}),
         winnersCount: 3,
         prizeAmountsNgn: [megaFirstPrizeNgn, megaSecondPrizeNgn, cfg.lexusMarketValueNgn],
         prizeAmountsDisplay: [firstPrizeDisplay, secondPrizeDisplay, lexusPrize.estimatedLocalValue],
@@ -2678,6 +2783,9 @@ async function startServer() {
           fx
         ),
         financialBreakdown: megaFinancialBreakdown,
+        // Server-authoritative flag: the public card page must only render the
+        // owner revenue-share panel when the API actually granted access.
+        viewerCanViewFinancials: includeOwnerSecrets,
         totalSlots,
         isPaginated: true,
         filledSlots,
@@ -2725,7 +2833,7 @@ async function startServer() {
         watchersCount: uniqueWatcherIds.size,
         isWatching: Boolean(currentUserId && uniqueWatcherIds.has(currentUserId)),
         onlineCount: getRoomOnlineCount(cardId),
-      };
+      }, includeOwnerSecrets);
     }
 
     // Standard / Configurable N-slot card (10..600,000 slots, customizable prizes & rules)
@@ -3014,7 +3122,7 @@ async function startServer() {
         })()
       : null;
 
-    return {
+    return finalizeCardForViewer({
       id: cardId,
       cardType: 'standard' as const,
       showcaseStyle,
@@ -3048,6 +3156,12 @@ async function startServer() {
       eligibilityReason,
       hasInviteCode,
       ...(includeOwnerSecrets ? { inviteCode: hasInviteCode ? String(createdMeta.inviteCode) : null } : {}),
+      ...(includeOwnerSecrets
+        ? {
+            platformShare: Number(createdMeta.platformShare ?? cardFinancials.platformShareNgn ?? 0),
+            ownerShare: Number(createdMeta.ownerShare ?? 0),
+          }
+        : {}),
       winnersCount,
       prizeAmountsNgn,
       prizeAmountsDisplay,
@@ -3058,6 +3172,7 @@ async function startServer() {
       platformDeductionNgn,
       platformDeductionDisplay,
       financialBreakdown,
+      viewerCanViewFinancials: includeOwnerSecrets,
       totalSlots,
       isPaginated,
       filledSlots: takenMap.size,
@@ -3080,7 +3195,7 @@ async function startServer() {
       watchersCount: uniqueWatcherIds.size,
       isWatching: Boolean(currentUserId && uniqueWatcherIds.has(currentUserId)),
       onlineCount: getRoomOnlineCount(cardId),
-    };
+    }, includeOwnerSecrets);
   }
 
   async function buildWalletSummary(
@@ -4454,7 +4569,8 @@ async function startServer() {
     params: FutureGameConfigInput,
     creatorUserId: string,
     displayCurrency: string,
-    bearerToken?: string
+    bearerToken?: string,
+    includeFinancialShares = false
   ) {
     await ensureNyvoraTablesOnFd53();
     const [cfg, fx, existingCards] = await Promise.all([
@@ -4534,7 +4650,7 @@ async function startServer() {
         prizeamount: gc.prizePoolNgn,
         totalnumbers: gc.totalSlots,
         status: 'active',
-        createdat: now,
+        createdat: Date.now(),
       },
       bearerToken
     );
@@ -4559,8 +4675,10 @@ async function startServer() {
     }
 
     const openDrawId = await ensureOpenDrawOnFd53(cardId, [], bearerToken);
+    // Server-authoritative timestamp: ignore any client-supplied createdAt.
     const metaPayload: Record<string, unknown> = {
       cardId,
+      createdAt: Date.now(),
       cardNumber: gc.cardNumber,
       emoji: gc.emoji,
       title: gc.title,
@@ -4576,6 +4694,9 @@ async function startServer() {
       commissionPercent: Number((gc.commissionBps / 100).toFixed(2)),
       totalCollectedNgn: gc.totalCollectedNgn,
       platformShareNgn: gc.platformShareNgn,
+      platformShare: gc.platformShareNgn,
+      ownerShareNgn: 0,
+      ownerShare: 0,
       totalSlots: gc.totalSlots,
       winnersCount: gc.winnersCount,
       prizeAmountsNgn: gc.prizeAmountsNgn,
@@ -4678,13 +4799,13 @@ async function startServer() {
       [],
       tempConfigMap,
       undefined,
-      true,
+      includeFinancialShares,
       {
         prizeLibrary: prizeLibRes?.ok ? prizeLibRes.items : undefined,
         prizeImages: prizeImgRes?.ok ? prizeImgRes.items : undefined,
       }
     );
-    broadcastAll('card:updated', { cardId, card });
+    broadcastAll('card:updated', { cardId, card: stripCardShareFields(card) });
     return { ok: true as const, status: 201, card };
   }
 
@@ -5055,6 +5176,8 @@ async function startServer() {
         lexusPrize: buildLexusPrizeInfo(cfg, loc.currencyCode, fx),
         paymentProviders: providerResult.providers,
         paymentsManagedBy: providerResult.readiness.paymentBackendProvider,
+        paymentsWithdrawalsEnabled: providerResult.readiness.withdrawalsEnabled,
+        paymentsWithdrawalsMessage: providerResult.readiness.withdrawalsMessage,
         userCompliance: loc.preference
           ? {
               ageVerified: loc.preference.ageVerified,
@@ -5094,12 +5217,24 @@ async function startServer() {
     return res.json({ ok: true, preferences: pref });
   });
 
+  // Shared FD53 language registry — every app reads this instead of hard-coding.
+  app.get('/api/v1/i18n/languages', (_req, res) => {
+    return res.json({
+      ok: true,
+      languages: supportedLanguagePayload(),
+      defaultLanguage: DEFAULT_LANGUAGE,
+    });
+  });
+
   app.patch('/api/v1/preferences', requireAuth, async (req: AuthedRequest, res) => {
-    const { countryCode, currencyCode, ageVerified, kycFullName, complianceAccepted } =
+    const { countryCode, currencyCode, ageVerified, kycFullName, complianceAccepted, language } =
       req.body as Record<string, unknown>;
     const current = await getUserPreferenceOnFd53(req.user!.id, detectCountryFromRequest(req).countryCode);
 
     const updated = await upsertUserPreferenceOnFd53(req.user!.id, {
+      ...(typeof language === 'string' && normalizeLanguage(language)
+        ? { language: normalizeLanguage(language)! }
+        : {}),
       ...(typeof countryCode === 'string' && countryCode.trim() ? { countryCode: countryCode.trim() } : {}),
       ...(typeof currencyCode === 'string' && currencyCode.trim() ? { currencyCode: currencyCode.trim() } : {}),
       ...(typeof ageVerified === 'boolean' ? { ageVerified } : {}),
@@ -5270,8 +5405,12 @@ async function startServer() {
   const handleSignup = async (req: Request, res: Response) => {
     try {
       await ensureNyvoraTablesOnFd53();
-      const { username, name, email, password, phone, countryCode, ageVerified } =
+      const { username, name, email, password, phone, countryCode, ageVerified, language } =
         req.body as Record<string, unknown>;
+      const requestedLanguage =
+        normalizeLanguage(typeof language === 'string' ? language : null) ??
+        languageFromAcceptHeader(String(req.headers['accept-language'] || '')) ??
+        DEFAULT_LANGUAGE;
       const normalizedEmail = String(email || '').trim().toLowerCase();
       if (!normalizedEmail || !String(password || '')) {
         return res.status(400).json({
@@ -5305,6 +5444,9 @@ async function startServer() {
       const payload: Record<string, unknown> = {
         email: String(email || '').trim(),
         password: String(password || ''),
+        // Persist the sign-up language on the FD53 identity so it follows the
+        // user into every FD53 app, not just Nyvora.
+        data: { language: requestedLanguage },
       };
       if (typeof username === 'string' && username.trim()) {
         payload.username = username.trim();
@@ -5378,12 +5520,17 @@ async function startServer() {
         typeof countryCode === 'string' && countryCode.trim()
           ? getCountrySpec(countryCode)
           : detected;
-      await upsertUserPreferenceOnFd53(dbUserId, {
-        countryCode: chosenCountry.countryCode,
-        currencyCode: chosenCountry.currencyCode,
-        ageVerified: Boolean(ageVerified),
-        complianceAccepted: Boolean(ageVerified),
-      }).catch(() => {});
+      try {
+        await upsertUserPreferenceOnFd53(dbUserId, {
+          language: requestedLanguage,
+          countryCode: chosenCountry.countryCode,
+          currencyCode: chosenCountry.currencyCode,
+          ageVerified: Boolean(ageVerified),
+          complianceAccepted: Boolean(ageVerified),
+        });
+      } catch (err) {
+        console.error('[Nyvora] Could not save signup language preference', err);
+      }
 
       const profiles = await listUserProfilesOnFd53(
         { id: dbUserId, username: parsed.user.username, avatarEmoji: parsed.user.avatarEmoji },
@@ -5405,6 +5552,7 @@ async function startServer() {
         id: dbUserId,
         authId: parsed.user.authId,
         role: authState.role,
+        language: requestedLanguage,
         activeProfileId: activeProfile.profileId,
       };
       return res.status(fd53.status >= 200 && fd53.status < 300 ? fd53.status : 201).json({
@@ -5474,11 +5622,14 @@ async function startServer() {
           },
         });
       }
-      const profiles = await listUserProfilesOnFd53({
-        id: dbUserId,
-        username: parsed.user.username,
-        avatarEmoji: parsed.user.avatarEmoji,
-      });
+      const [profiles, language] = await Promise.all([
+        listUserProfilesOnFd53({
+          id: dbUserId,
+          username: parsed.user.username,
+          avatarEmoji: parsed.user.avatarEmoji,
+        }),
+        getUserLanguageOnFd53(dbUserId),
+      ]);
       const activeProfile = profiles.find((p) => p.isActive) || profiles[0];
       const session = await issueUserSessionOnFd53({
         userId: dbUserId,
@@ -5494,6 +5645,7 @@ async function startServer() {
         authId: parsed.user.authId,
         role: authState.role,
         permissions: authState.permissions,
+        language,
         activeProfileId: activeProfile.profileId,
       };
       return res.status(fd53.status >= 200 && fd53.status < 300 ? fd53.status : 200).json({
@@ -6050,6 +6202,19 @@ async function startServer() {
         avatarEmoji: req.user!.avatarEmoji,
       }),
     ]);
+    // The FD53 identity is the shared source of truth across apps; the local
+    // preference row mirrors it for fast startup reads.
+    let language = loc.preference?.language ?? DEFAULT_LANGUAGE;
+    if (req.bearerToken) {
+      const core = await callFd53('/users/me/language', {
+        bearerToken: req.bearerToken,
+      }).catch(() => null);
+      const coreData = (core?.data ?? {}) as Record<string, unknown>;
+      const coreLanguage = normalizeLanguage(
+        String((coreData.data as Record<string, unknown> | undefined)?.language ?? coreData.language ?? '')
+      );
+      if (core?.ok && coreLanguage) language = coreLanguage;
+    }
     const activeProfile =
       profiles.find((p) => p.profileId === req.activeProfileId) ||
       profiles.find((p) => p.isActive) ||
@@ -6057,7 +6222,11 @@ async function startServer() {
     res.json({
       ok: true,
       data: {
-        user: { ...req.user, activeProfileId: activeProfile.profileId },
+        user: {
+          ...req.user,
+          language,
+          activeProfileId: activeProfile.profileId,
+        },
         preferences: loc.preference,
         activeProfile,
         profiles,
@@ -6089,8 +6258,35 @@ async function startServer() {
   app.get('/api/v1/users/me', requireAuth, handleProfileGet);
 
   const handleProfilePatch = async (req: AuthedRequest, res: Response) => {
-    const { username, phone, avatarEmoji, pushEnabled } = req.body as Record<string, unknown>;
+    const { username, phone, avatarEmoji, pushEnabled, language } = req.body as Record<string, unknown>;
+    const normalizedLanguage =
+      typeof language === 'string' ? normalizeLanguage(language) : undefined;
+    if (typeof language === 'string' && !normalizedLanguage) {
+      return res.status(400).json({
+        ok: false,
+        error: {
+          code: 'invalid_language',
+          message: `"${language}" is not a valid BCP 47 language tag.`,
+        },
+      });
+    }
+    if (normalizedLanguage) {
+      await upsertUserPreferenceOnFd53(req.user!.id, { language: normalizedLanguage });
+      // Mirror onto the FD53 identity so the language follows this account
+      // into every other FD53 app, not just Nyvora.
+      if (req.bearerToken) {
+        const core = await callFd53('/users/me/language', {
+          method: 'PUT',
+          body: { language: normalizedLanguage },
+          bearerToken: req.bearerToken,
+        }).catch(() => null);
+        if (!core?.ok) {
+          console.error('[Nyvora] Could not mirror language to FD53 identity', core?.status);
+        }
+      }
+    }
     const body: Record<string, unknown> = {};
+    if (normalizedLanguage) body.language = normalizedLanguage;
     if (typeof username === 'string' && username.trim()) {
       body.name = username.trim();
       body.username = username.trim();
@@ -6134,6 +6330,7 @@ async function startServer() {
         ...(typeof phone === 'string' ? { phone: phone.trim() } : {}),
         ...(avatarEmoji !== undefined ? { avatarEmoji } : {}),
         ...(pushEnabled !== undefined ? { pushEnabled } : {}),
+        ...(normalizedLanguage ? { language: normalizedLanguage } : {}),
       });
       return res.json({
         ok: true,
@@ -6155,6 +6352,7 @@ async function startServer() {
       ...(typeof phone === 'string' ? { phone: phone.trim() } : {}),
       ...(avatarEmoji !== undefined ? { avatarEmoji } : {}),
       ...(pushEnabled !== undefined ? { pushEnabled } : {}),
+      ...(normalizedLanguage ? { language: normalizedLanguage } : {}),
     });
     return res.json({
       ok: true,
@@ -6399,26 +6597,207 @@ async function startServer() {
     return res.status(fd53.status).json(fd53.data);
   });
 
-  // Prize Image Serving Endpoints (Public binary image proxy backed by memory/disk/FD53)
+  console.log('NYVORA_PATCHED_MARKER_LOADED', process.cwd());
+  // Password reset (FD53-issued token, Nyvora-branded delivery).
+  // The token is created and later validated by FD53; Nyvora builds the
+  // https://nyvora.com.ng/reset-password link and sends the branded email.
+  app.post('/api/v1/auth/forgot-password', async (req, res) => {
+    const genericMessage =
+      'If that email address has a Nyvora account, a reset link is on its way. Check your inbox and spam folder.';
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({
+          ok: false,
+          error: { code: 'invalid_email', message: 'Enter the email address on your Nyvora account.' },
+        });
+      }
+
+      const fd53 = await callFd53('/auth/password/reset', {
+        method: 'POST',
+        body: { email, delivery: 'app' },
+      });
+      if (!fd53.ok) {
+        const data = (fd53.data || {}) as Record<string, unknown>;
+        const errObj = (data.error && typeof data.error === 'object' ? data.error : {}) as Record<
+          string,
+          unknown
+        >;
+        return res.status(fd53.status || 502).json({
+          ok: false,
+          error: {
+            code: String(errObj.code || 'reset_request_failed'),
+            message: String(
+              errObj.message || 'Unable to request a password reset right now. Please try again.'
+            ),
+          },
+        });
+      }
+
+      const data = (fd53.data || {}) as Record<string, unknown>;
+      const token = typeof data.resetToken === 'string' ? data.resetToken.trim() : '';
+      if (token) {
+        const base = (process.env.APP_URL || 'https://nyvora.com.ng').trim().replace(/\/+$/, '');
+        const resetLink = base + '/reset-password?token=' + encodeURIComponent(token);
+        const mail = await sendPasswordResetEmail({ recipientEmail: email, resetLink });
+        if (mail.ok) {
+          // Never log the link itself (it carries the token) — only the host.
+          console.log(
+            '[Nyvora Password Reset] email accepted:',
+            mail.messageId || 'no-message-id',
+            'linkHost=' + new URL(base).host
+          );
+          return res.json({
+            ok: true,
+            message: genericMessage,
+            expiresIn: typeof data.expiresIn === 'number' ? data.expiresIn : 1800,
+            delivery: 'accepted',
+            messageId: mail.messageId || null,
+          });
+        }
+        console.error('[Nyvora Password Reset] email not delivered:', mail.error);
+        return res.status(502).json({
+          ok: false,
+          error: {
+            code: 'email_not_delivered',
+            message: String(mail.error || 'Unable to send the password reset email. Please try again.'),
+          },
+          delivery: 'failed',
+        });
+      } else {
+        // No token: the address has no account, or FD53 refused the request.
+        // Logged without the address so the trail stays useful but not personal.
+        console.warn(
+          '[Nyvora Password Reset] no token issued:',
+          'fd53Status=' + String(fd53.status),
+          'status=' + String(data.status || ''),
+          'delivery=' + String(data.delivery || '')
+        );
+      }
+
+      return res.json({
+        ok: true,
+        message: genericMessage,
+        expiresIn: typeof data.expiresIn === 'number' ? data.expiresIn : 1800,
+      });
+    } catch (err) {
+      console.error('[Nyvora Password Reset] request failed:', err);
+      return res.status(502).json({
+        ok: false,
+        error: {
+          code: 'fd53_unreachable',
+          message: 'Unable to reach the Nyvora account service. Please try again in a moment.',
+        },
+      });
+    }
+  });
+
+  app.post('/api/v1/auth/reset-password', async (req, res) => {
+    try {
+      const token = String(req.body?.token || req.body?.resetToken || '').trim();
+      const password = String(req.body?.password || req.body?.newPassword || '').trim();
+      if (!token) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'invalid_token',
+            message: 'This reset link is incomplete. Request a new one from the Nyvora sign-in screen.',
+          },
+        });
+      }
+      if (password.length < 8) {
+        return res.status(400).json({
+          ok: false,
+          error: { code: 'weak_password', message: 'Choose a password with at least 8 characters.' },
+        });
+      }
+      const fd53 = await callFd53('/auth/password/reset/confirm', {
+        method: 'POST',
+        // FD53's confirm endpoint reads the password field; newPassword is
+        // kept for callers that use the documented name.
+        body: { token, password, newPassword: password },
+      });
+      const data = (fd53.data || {}) as Record<string, unknown>;
+      if (fd53.ok) {
+        return res.json({
+          ok: true,
+          status: 'password_reset',
+          message:
+            typeof data.message === 'string' && data.message.trim()
+              ? data.message
+              : 'Your password was updated. Sign in with your new password.',
+        });
+      }
+      const errObj = (data.error && typeof data.error === 'object' ? data.error : {}) as Record<
+        string,
+        unknown
+      >;
+      return res.status(fd53.status || 400).json({
+        ok: false,
+        error: {
+          code: String(errObj.code || 'reset_failed'),
+          message: String(
+            errObj.message || 'We could not reset your password. Request a new link and try again.'
+          ),
+        },
+      });
+    } catch (err) {
+      console.error('[Nyvora Password Reset] confirm failed:', err);
+      return res.status(502).json({
+        ok: false,
+        error: {
+          code: 'fd53_unreachable',
+          message: 'Unable to reach the Nyvora account service. Please try again in a moment.',
+        },
+      });
+    }
+  });
+
+  // Prize Image/Media Serving Endpoints (Public binary image/video proxy backed by memory/disk/FD53)
   app.get('/api/v1/prizes/images/:imageId', async (req, res) => {
     try {
       const resolved = await resolvePrizeImageBytes(String(req.params.imageId));
       if (!resolved) {
         return res.status(404).json({
           ok: false,
-          error: { code: 'image_not_found', message: 'Prize image not found or missing stored bytes' },
+          error: { code: 'image_not_found', message: 'Prize media not found or missing stored bytes' },
         });
       }
-      res.setHeader('Content-Type', resolved.mimeType);
+      const buffer = resolved.buffer;
+      const mimeType = resolved.mimeType;
+      const total = buffer.length;
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      return res.status(200).send(resolved.buffer);
+
+      const range = String(req.headers.range || '').trim();
+      if (range) {
+        const m = range.match(/^bytes=(\d*)-(\d*)$/);
+        if (m) {
+          const start = m[1] ? Number(m[1]) : 0;
+          const end = m[2] ? Number(m[2]) : total - 1;
+          if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end < total) {
+            const chunk = buffer.subarray(start, end + 1);
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(chunk.length));
+            return res.send(chunk);
+          }
+        }
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${total}`);
+        return res.end();
+      }
+
+      res.setHeader('Content-Length', String(total));
+      return res.status(200).send(buffer);
     } catch (err) {
       console.error('[GET /api/v1/prizes/images/:imageId]', err);
       return res.status(500).json({
         ok: false,
         error: {
           code: 'image_read_failed',
-          message: err instanceof Error ? err.message : 'Unable to read prize image',
+          message: err instanceof Error ? err.message : 'Unable to read prize media',
         },
       });
     }
@@ -6499,7 +6878,7 @@ async function startServer() {
               activeReservations,
               configMap,
               loc.countryCode,
-              false,
+              canViewCardFinancialShares(user),
               { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
             )
           )
@@ -6549,7 +6928,8 @@ async function startServer() {
         req.body as FutureGameConfigInput,
         req.user!.id,
         loc.currencyCode,
-        req.bearerToken
+        req.bearerToken,
+        canViewCardFinancialShares(req.user)
       );
       if (!result.ok) return res.status(result.status).json(result.data);
       await writeAuditLog({
@@ -6633,7 +7013,7 @@ async function startServer() {
         activeReservations,
         configMap,
         loc.countryCode,
-        user?.role === 'owner',
+        canViewCardFinancialShares(user),
         { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
       );
       const inviteCodeParam = typeof req.query.inviteCode === 'string' ? req.query.inviteCode.trim() : '';
@@ -8492,7 +8872,7 @@ async function startServer() {
     });
   });
 
-  // Deposits are handled server-side via PaymentService (Google AI Studio SQLite or FD53) + Paystack/Afriex live checkout + signed webhooks
+  // Deposits are handled server-side via PaymentService (FD53) + Paystack checkout + signed webhooks
   const handleInitiateDeposit = async (req: AuthedRequest, res: Response) => {
     res.setHeader('Content-Type', 'application/json');
     try {
@@ -8537,11 +8917,8 @@ async function startServer() {
         currency === 'NGN'
           ? Math.round(amountRaw * 100) / 100
           : Math.round((convertDisplayToNgn(amountRaw, currency, fx).canonicalAmountNgn || amountRaw) * 100) / 100;
-      const requestedMethod = String(req.body?.method || req.body?.provider || '').trim().toLowerCase();
-      const provider =
-        requestedMethod === 'paystack' || (!readiness.afriexReady && readiness.paystackReady)
-          ? 'paystack'
-          : 'afriex';
+      // Paystack is the only supported deposit rail. Afriex is disabled.
+      const provider = 'paystack';
       const idempotencyKey = String(
         req.headers['idempotency-key'] || req.body?.idempotencyKey || `dep_${crypto.randomUUID()}`
       ).trim();
@@ -8594,12 +8971,7 @@ async function startServer() {
             userId: replay.userid,
             purpose: replay.purpose,
             provider: replay.provider,
-            providerName:
-              replay.provider === 'paystack'
-                ? 'Paystack Checkout'
-                : readiness.paymentBackendProvider === 'aistudio'
-                  ? 'Afriex Global Rail'
-                  : 'Afriex Global Rail (FD53)',
+            providerName: 'Paystack Checkout',
             status: replay.status,
             canonicalCurrency: 'NGN' as const,
             canonicalAmountNgn: replay.canonicalamountngn,
@@ -8655,57 +9027,14 @@ async function startServer() {
           });
         }
       } else {
-        const afriexKey = (process.env.AFRIEX_API_KEY || '').trim();
-        const afriexBase = resolveAfriexBaseUrl();
-        const callbackUrl =
-          readiness.publicWebhookBaseUrl ||
-          ((process.env.APP_URL || '').trim().replace(/\/+$/, '') || 'https://nyvora.com.ng');
-
-        let fetchRes: any = null;
-        let afJson: Record<string, unknown> = {};
-        try {
-          fetchRes = await fetch(`${afriexBase}/api/v1/checkout-session`, {
-            method: 'POST',
-            headers: {
-              'x-api-key': afriexKey,
-              Authorization: `Bearer ${afriexKey}`,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({
-              amount: amountNgn,
-              currency: 'NGN',
-              reference,
-              customerEmail: req.user!.email,
-              redirectUrl: callbackUrl,
-              metadata: { intentId, userId: req.user!.id, profileId: req.activeProfileId },
-            }),
-          });
-          afJson = (await fetchRes.json().catch(() => ({}))) as Record<string, unknown>;
-        } catch (fetchErr) {
-          return res.status(502).json({
-            ok: false,
-            error: {
-              code: 'afriex_network_error',
-              message: fetchErr instanceof Error ? fetchErr.message : 'Network error connecting to Afriex API',
-            },
-          });
-        }
-
-        const afData = (afJson.data && typeof afJson.data === 'object' ? afJson.data : afJson) as Record<string, unknown>;
-        const rawCheckoutUrl = String(afData.checkoutUrl || afData.checkout_url || afData.paymentUrl || afData.url || '');
-
-        if (!fetchRes.ok || !rawCheckoutUrl || !rawCheckoutUrl.startsWith('https://')) {
-          return res.status(502).json({
-            ok: false,
-            error: {
-              code: 'afriex_checkout_failed',
-              message: String(afJson.message || afJson.error || 'Afriex API rejected checkout-session creation or returned invalid URL.'),
-              details: afJson,
-            },
-          });
-        }
-        checkoutUrl = rawCheckoutUrl;
+        return res.status(503).json({
+          ok: false,
+          error: {
+            code: 'paystack_not_ready',
+            message:
+              'Paystack is not ready for deposits. Check PAYSTACK_SECRET_KEY and the signed webhook configuration.',
+          },
+        });
       }
 
       const now = new Date().toISOString();
@@ -8731,12 +9060,7 @@ async function startServer() {
         updatedat: now,
       });
 
-      const providerName =
-        provider === 'paystack'
-          ? 'Paystack Checkout'
-          : readiness.paymentBackendProvider === 'aistudio'
-            ? 'Afriex Global Rail'
-            : 'Afriex Global Rail (FD53)';
+      const providerName = 'Paystack Checkout';
 
       return res.status(201).json({
         ok: true,
@@ -8781,7 +9105,7 @@ async function startServer() {
   app.post('/api/v1/wallet/deposit', requireAuth, handleInitiateDeposit);
   app.post('/api/v1/payments/deposits/initiate', requireAuth, handleInitiateDeposit);
 
-  // Withdrawals are handled server-side via PaymentService (atomic balance debit) + Afriex payout API + signed webhook reconciliation
+  // Withdrawals are handled server-side via PaymentService (atomic balance debit) + Paystack Transfers + signed webhook reconciliation
   const handleInitiateWithdraw = async (req: AuthedRequest, res: Response) => {
     res.setHeader('Content-Type', 'application/json');
     try {
@@ -8803,10 +9127,11 @@ async function startServer() {
         return res.status(503).json({
           ok: false,
           error: {
-            code: 'payment_integration_disabled',
+            code: readiness.withdrawalsBlocked ? 'withdrawals_unavailable' : 'payment_integration_disabled',
             message:
+              (readiness.withdrawalsBlocked ? readiness.withdrawalsMessage : null) ||
               readiness.readinessIssues[0] ||
-              'Real-money withdrawals are disabled until Afriex keys and server ledger are active.',
+              'Real-money withdrawals are disabled until Paystack keys, transfers and the server ledger are active.',
             readinessIssues: readiness.readinessIssues,
           },
         });
@@ -8860,7 +9185,7 @@ async function startServer() {
         idempotencyKey,
         destination,
         withdrawalId,
-        provider: 'afriex',
+        provider: 'paystack',
       });
 
       if (debit.idempotentReplay) {
@@ -8882,13 +9207,11 @@ async function startServer() {
       const txId = debit.txId;
       const ledgerIdempKey = `wd_${idempotencyKey}`;
 
-      const payoutRes = await callAfriexPayoutApi({
+      const payoutRes = await callPaystackTransferApi({
         withdrawalId,
         amountNgn: amountRaw,
         destinationAccount: destination,
-        destinationId: typeof req.body?.destinationId === 'string' ? req.body.destinationId : undefined,
-        customerId: typeof req.body?.customerId === 'string' ? req.body.customerId : undefined,
-        bankCode: typeof req.body?.bankCode === 'string' ? req.body.bankCode : undefined,
+        bankCode: typeof req.body?.bankCode === 'string' ? req.body.bankCode : '',
         accountName: typeof req.body?.accountName === 'string' ? req.body.accountName : req.user!.username,
         idempotencyKey,
         userId: req.user!.id,
@@ -8905,7 +9228,7 @@ async function startServer() {
           displayamount: amountRaw,
           fxrate: 1,
           idempotencykey: `rev_${ledgerIdempKey}`,
-          description: `Reversal of failed Afriex withdrawal ${withdrawalId}`,
+          description: `Reversal of failed Paystack transfer ${withdrawalId}`,
           metadata: {
             withdrawalId,
             profileId: req.activeProfileId || `prof_${req.user!.id}`,
@@ -8913,23 +9236,32 @@ async function startServer() {
           createdat: new Date().toISOString(),
         });
         await paymentService.patchWalletTransaction(txId, { status: 'failed' });
+        if (payoutRes.errorCode === 'withdrawals_unavailable') {
+          return res.status(503).json({
+            ok: false,
+            error: {
+              code: 'withdrawals_unavailable',
+              message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+            },
+          });
+        }
         return res.status(502).json({
           ok: false,
           error: {
-            code: 'afriex_payout_failed',
-            message: payoutRes.errorMessage || 'Live Afriex payout failed; wallet debit reversed.',
+            code: 'paystack_transfer_failed',
+            message: payoutRes.errorMessage || 'Live Paystack transfer failed; wallet debit reversed.',
           },
         });
       }
 
       const intentId = withdrawalId;
-      const reference = payoutRes.afriexReference || withdrawalId;
+      const reference = payoutRes.reference || payoutRes.transferCode || withdrawalId;
       await paymentService.insertPaymentIntent({
         intentid: intentId,
         idempotencykey: idempotencyKey,
         userid: req.user!.id,
         purpose: 'withdraw',
-        provider: 'afriex',
+        provider: 'paystack',
         status: 'pending',
         canonicalcurrency: 'NGN',
         canonicalamountngn: amountRaw,
@@ -8946,10 +9278,7 @@ async function startServer() {
       }).catch(() => {});
 
       const updatedSummary = await buildWalletSummary(req.user!.id, 'NGN', fx, undefined, req.activeProfileId);
-      const providerName =
-        readiness.paymentBackendProvider === 'aistudio'
-          ? 'Afriex Global Rail'
-          : 'Afriex Global Rail (FD53)';
+      const providerName = 'Paystack Transfer';
 
       return res.status(202).json({
         ok: true,
@@ -8962,7 +9291,7 @@ async function startServer() {
           idempotencyKey,
           userId: req.user!.id,
           purpose: 'withdraw',
-          provider: 'afriex',
+          provider: 'paystack',
           providerName,
           status: 'processing',
           canonicalAmountNgn: amountRaw,
@@ -8970,7 +9299,7 @@ async function startServer() {
           displayAmount: amountRaw,
           fxRate: 1,
           reference,
-          instructions: 'Afriex payout submitted and awaiting signed webhook settlement.',
+          instructions: 'Paystack transfer submitted and awaiting signed webhook settlement.',
           createdAt: now,
         },
       });
@@ -8988,6 +9317,100 @@ async function startServer() {
 
   app.post('/api/v1/wallet/withdraw', requireAuth, handleInitiateWithdraw);
   app.post('/api/v1/payments/withdrawals/initiate', requireAuth, handleInitiateWithdraw);
+
+  // Account name resolution (uses Paystack resolve endpoint) - for withdrawal UI
+  app.get('/api/v1/bank/resolve-account', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const accountNumber = String(req.query?.accountNumber || '').trim();
+    const bankCode = String(req.query?.bankCode || '').trim();
+    if (!accountNumber || !bankCode || !/^\d{10}$/.test(accountNumber)) {
+      return res.status(400).json({
+        ok: false,
+        error: {
+          code: 'validation_error',
+          message: 'Enter a valid 10-digit account number and select a bank.',
+        },
+      });
+    }
+    const paystackKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+    if (!paystackKey) {
+      return res.status(503).json({
+        ok: false,
+        error: { code: 'paystack_not_configured', message: 'Account verification is temporarily unavailable.' },
+      });
+    }
+    try {
+      const psRes = await fetch(
+        `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${paystackKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+        }
+      );
+      const psJson = (await psRes.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!psRes.ok) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'resolve_failed',
+            message: 'We could not verify this account. Check the account number and selected bank.',
+          },
+        });
+      }
+      const data = (psJson.data && typeof psJson.data === 'object' ? psJson.data : {}) as Record<string, unknown>;
+      const accountName = String(data.account_name || '').trim();
+      if (!accountName) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'resolve_failed',
+            message: 'We could not verify this account. Check the account number and selected bank.',
+          },
+        });
+      }
+      return res.json({ ok: true, accountName });
+    } catch (err) {
+      console.error('[BankResolveError]', err);
+      return res.status(502).json({
+        ok: false,
+        error: {
+          code: 'resolve_error',
+          message: 'Account verification is unavailable right now. Please try again.',
+        },
+      });
+    }
+  });
+
+  // Supported Nigerian banks for the withdrawal bank picker (cached for 12 hours)
+  app.get('/api/v1/bank/banks', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const result = await listPaystackBanks({ forceRefresh: req.query?.refresh === '1' });
+      return res.json({
+        ok: true,
+        banks: result.banks,
+        fetchedAt: result.fetchedAt,
+        stale: result.stale,
+      });
+    } catch (err) {
+      console.error('[BankListError]', err);
+      return res.status(502).json({
+        ok: false,
+        error: {
+          code: 'bank_list_unavailable',
+          message: 'Could not load the supported bank list. Please try again.',
+        },
+      });
+    }
+  });
+
+  // Paystack payout capability: Starter Business accounts cannot use Transfers
+  app.get('/api/v1/payments/payout-capability', requireAuth, async (_req: AuthedRequest, res: Response) => {
+    const capability = await checkPaystackPayoutCapability();
+    return res.json({ ok: true, ...capability });
+  });
 
   // Public HTTPS Webhook Health Check (returns non-secret verification readiness status)
   app.get('/api/v1/webhooks/health', async (_req, res) => {
@@ -11213,7 +11636,7 @@ async function startServer() {
             activeReservations,
             configMap,
             loc.countryCode,
-            true,
+            canViewCardFinancialShares(req.user),
             { prizeLibrary: prizeLibRes.items, prizeImages: prizeImgRes.items }
           )
         )
@@ -11238,7 +11661,8 @@ async function startServer() {
         req.body as FutureGameConfigInput,
         req.user!.id,
         loc.currencyCode,
-        req.bearerToken
+        req.bearerToken,
+        canViewCardFinancialShares(req.user)
       );
       if (!result.ok) return res.status(result.status).json(result.data);
       await writeAuditLog({
@@ -11562,13 +11986,13 @@ async function startServer() {
         [],
         configMap,
         loc.countryCode,
-        true,
+        canViewCardFinancialShares(req.user),
         {
           prizeLibrary: prizeLibRes?.ok ? prizeLibRes.items : undefined,
           prizeImages: prizeImgRes?.ok ? prizeImgRes.items : undefined,
         }
       );
-      broadcastAll('card:updated', { cardId, card });
+      broadcastAll('card:updated', { cardId, card: stripCardShareFields(card) });
       return res.json({ ok: true, card });
     } catch (err) {
       console.error('[PATCH /api/v1/owner/cards/:cardId]', err);
@@ -11632,7 +12056,8 @@ async function startServer() {
         },
         req.user!.id,
         loc.currencyCode,
-        req.bearerToken
+        req.bearerToken,
+        canViewCardFinancialShares(req.user)
       );
       if (!dupResult.ok) return res.status(dupResult.status).json(dupResult.data);
       await writeAuditLog({
@@ -11763,6 +12188,7 @@ async function startServer() {
       const viewerIsOwner = req.user!.role === 'owner';
       const viewerPerms = new Set<StaffPermission>(req.user!.permissions || []);
       const canSee = (perm: StaffPermission) => viewerIsOwner || viewerPerms.has(perm);
+      const canManageStaff = canSee('manage_staff');
       const cacheKey = `${req.user!.id}:${req.user!.role}:${loc.currencyCode}:${loc.countryCode}`;
 
       if (!forceRefresh && ownerDashboardCache && ownerDashboardCache.key === cacheKey && ownerDashboardCache.expiresAtMs > Date.now()) {
@@ -11815,6 +12241,7 @@ async function startServer() {
           prizeImagesRes,
           announcementsRes,
           staffMembersRes,
+          staffInvitationsRes,
         ] = await Promise.all([
           getOrInitPlatformConfig(),
           fxPromise,
@@ -11851,6 +12278,7 @@ async function startServer() {
           fd53ListRows('prize_images', undefined, 20000).catch(() => emptyRes),
           fd53ListRows('announcements', undefined, 200).catch(() => emptyRes),
           viewerIsOwner ? fd53ListRows('staff_members', undefined, 500).catch(() => emptyRes) : Promise.resolve(emptyRes),
+          canManageStaff ? fd53ListRows('staff_invitations', undefined, 500).catch(() => emptyRes) : Promise.resolve(emptyRes),
         ]);
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -12323,7 +12751,7 @@ async function startServer() {
           activeReservations,
           configMap,
           loc.countryCode,
-          true,
+          canViewCardFinancialShares(req.user),
           { omitSlots: true, skipSecretEnsure: true, prizeLibrary: prizesRes.items, prizeImages: prizeImagesRes.items }
         )
       )
@@ -12396,6 +12824,12 @@ async function startServer() {
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
 
+    const staffInvitationsList = canManageStaff && staffInvitationsRes.ok
+      ? staffInvitationsRes.items
+          .map((row) => sanitizeStaffInvitationRow(row))
+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      : [];
+
     const payload: Record<string, unknown> = {
       ok: true,
       viewerRole: req.user!.role,
@@ -12455,6 +12889,7 @@ async function startServer() {
       ownerMessages: canSee('manage_users') ? ownerMessages : [],
       announcements: canSee('manage_announcements') ? announcementsList : [],
       staffMembers: viewerIsOwner ? staffMembersList : [],
+      staffInvitations: canManageStaff ? staffInvitationsList : [],
       gameTypes,
       workModules: canSee('manage_modules') ? workModules : [],
       workModuleRecords: canSee('manage_modules') ? workModuleRecords : [],
@@ -12546,7 +12981,7 @@ async function startServer() {
   });
 
   // Owner-Only Staff & Workers Management Endpoints (Strict requireOwner)
-  app.get('/api/v1/owner/staff', requireAuth, requireOwner, async (_req, res) => {
+  app.get('/api/v1/owner/staff', requireAuth, requireStaffPermission('manage_staff'), async (_req, res) => {
     await ensureNyvoraTablesOnFd53();
     const staffRes = await fd53ListRows('staff_members', undefined, 500);
     if (!staffRes.ok) {
@@ -12565,7 +13000,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/v1/owner/staff', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
+  app.post('/api/v1/owner/staff', requireAuth, requireStaffPermission('manage_staff'), async (req: AuthedRequest, res) => {
     try {
       await ensureNyvoraTablesOnFd53();
       const email = String(req.body?.email || '').trim().toLowerCase();
@@ -12646,6 +13081,551 @@ async function startServer() {
       return res.status(500).json({
         ok: false,
         error: { code: 'staff_create_failed', message: err instanceof Error ? err.message : 'Unable to create staff account' },
+      });
+    }
+  });
+
+  // ── Private Staff Invitations (Owner, or staff with manage_staff) ───────────
+  const STAFF_INVITATION_TTL_DAYS = 7;
+
+  function hashStaffInviteToken(token: string): string {
+    return crypto.createHash('sha256').update(String(token)).digest('hex');
+  }
+
+  function parseJsonStringArray(value: unknown): string[] {
+    if (Array.isArray(value)) return value.map((v) => String(v ?? '').trim()).filter(Boolean);
+    if (typeof value === 'string' && value.trim()) {
+      try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) return parsed.map((v) => String(v ?? '').trim()).filter(Boolean);
+      } catch {
+        return value.split(',').map((v) => v.trim()).filter(Boolean);
+      }
+    }
+    return [];
+  }
+
+  function sanitizeStaffInvitationRow(row: Fd53Row) {
+    return {
+      id: String(row.id || ''),
+      invitationId: String(row.invitationid || row.id || ''),
+      email: String(row.email || '').trim().toLowerCase(),
+      name: String(row.name || 'Staff Member'),
+      role: normalizeAssignableStaffRole(row.role),
+      permissions: parseJsonStringArray(row.permissionsjson),
+      teamConditions: String(row.teamconditions || ''),
+      jobDescription: String(row.jobdescription || ''),
+      workDuties: parseJsonStringArray(row.workdutiesjson),
+      workSchedule: String(row.workschedule || ''),
+      salaryNgn: Number(row.salaryngn || 0),
+      salaryCurrency: String(row.salarycurrency || 'NGN'),
+      paydayRule: String(row.paydayrule || ''),
+      firstMonthRule: String(row.firstmonthrule || 'prorate') === 'next_cycle' ? 'next_cycle' : 'prorate',
+      initialStatus: String(row.initialstatus || 'active') === 'pending' ? 'pending' : 'active',
+      requireTermsApproval: Boolean(row.requiretermsapproval),
+      credentialMode: String(row.credentialmode || 'setup_link') === 'temp_password' ? 'temp_password' : 'setup_link',
+      hasTempPassword: Boolean(row.hastemppassword),
+      linkedStaffId: row.linkedstaffid ? String(row.linkedstaffid) : null,
+      linkedUserId: row.linkeduserid ? String(row.linkeduserid) : null,
+      status: String(row.status || 'pending'),
+      acceptedAt: row.acceptedat ? String(row.acceptedat) : null,
+      acceptedChecks: parseJsonStringArray(row.acceptedchecksjson),
+      activatedAt: row.activatedat ? String(row.activatedat) : null,
+      roleAssignedAt: row.roleassignedat ? String(row.roleassignedat) : null,
+      acceptedDeviceHint: row.accepteddevicehint ? String(row.accepteddevicehint) : null,
+      expiresAt: String(row.expiresat || ''),
+      invitedBy: String(row.invitedby || ''),
+      createdAt: String(row.createdat || ''),
+      updatedAt: String(row.updatedat || ''),
+    };
+  }
+
+  function resolvePublicOrigin(req: Request): string {
+    const configured = String(process.env.APP_PUBLIC_URL || process.env.PUBLIC_APP_URL || '').trim();
+    if (configured) return configured.replace(/\/$/, '');
+    const host = String(req.get('host') || '');
+    if (host && !host.includes('localhost') && !host.startsWith('127.0.0.1')) return `https://${host}`;
+    return `${req.protocol}://${host || 'localhost:3000'}`;
+  }
+
+  app.get('/api/v1/owner/staff-invitations', requireAuth, requireStaffPermission('manage_staff'), async (_req, res) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const [invitationsRes, staffRes] = await Promise.all([
+        fd53ListRows('staff_invitations', undefined, 500),
+        fd53ListRows('staff_members', undefined, 500).catch(() => null),
+      ]);
+      if (!invitationsRes.ok) {
+        const formatted = formatFd53Failure(invitationsRes, 'loading staff invitations');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+      const staffRows = staffRes?.ok ? staffRes.items : [];
+      const findLinkedStaffRow = (invitation: { linkedStaffId?: string | null; email: string }) => {
+        const linkedId = String(invitation.linkedStaffId || '');
+        return staffRows.find(
+          (s) =>
+            (linkedId && (String(s.staffid || '') === linkedId || String(s.id || '') === linkedId)) ||
+            (invitation.email && String(s.email || '').trim().toLowerCase() === invitation.email)
+        );
+      };
+      return res.json({
+        ok: true,
+        invitations: invitationsRes.items
+          .map((row) => {
+            const invitation = sanitizeStaffInvitationRow(row);
+            const staffRow = findLinkedStaffRow(invitation);
+            const staffActive = staffRow ? normalizeStaffStatus(staffRow.status) === 'active' : false;
+            const activatedAt =
+              invitation.activatedAt || (staffActive ? String(staffRow?.updatedat || invitation.acceptedAt || '') || null : null);
+            const roleAssignedAt =
+              invitation.roleAssignedAt ||
+              (activatedAt && staffRow ? String(staffRow.updatedat || activatedAt) || null : null);
+            return {
+              ...invitation,
+              activatedAt,
+              roleAssignedAt,
+              onboarding: buildStaffOnboardingProgress({
+                createdAt: invitation.createdAt,
+                acceptedAt: invitation.acceptedAt,
+                activatedAt,
+                roleAssignedAt,
+              }),
+            };
+          })
+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
+      });
+    } catch (err) {
+      console.error('[GET /api/v1/owner/staff-invitations]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitations_load_failed', message: err instanceof Error ? err.message : 'Unable to load staff invitations' },
+      });
+    }
+  });
+
+  app.post('/api/v1/owner/staff-invitations', requireAuth, requireStaffPermission('manage_staff'), async (req: AuthedRequest, res) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const name = String(req.body?.name || req.body?.fullName || email.split('@')[0] || 'Staff Member')
+        .trim()
+        .slice(0, 100);
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({ ok: false, error: { code: 'validation_error', message: 'Valid staff email is required.' } });
+      }
+      if (isConfiguredOwnerEmail(email)) {
+        return res.status(400).json({ ok: false, error: { code: 'validation_error', message: 'Owner email cannot be invited as staff.' } });
+      }
+      const role = normalizeAssignableStaffRole(req.body?.role || 'worker');
+      const template = getStaffRoleTemplate(role);
+      const requestedPerms = Array.isArray(req.body?.permissions)
+        ? normalizeDelegatablePermissions(req.body.permissions, role)
+        : ROLE_DEFAULT_PERMISSIONS[role];
+      const teamConditions = String(req.body?.teamConditions || template.teamConditions).trim().slice(0, 4000);
+      const jobDescription = String(req.body?.jobDescription || template.jobDescription || '').trim().slice(0, 2000);
+      const workDuties = Array.isArray(req.body?.workDuties)
+        ? req.body.workDuties.map((d: unknown) => String(d || '').trim()).filter(Boolean).slice(0, 24)
+        : template.defaultDuties;
+      const workSchedule = String(req.body?.workSchedule || template.defaultSchedule).trim().slice(0, 300);
+      const salaryNgn = Math.max(
+        0,
+        Math.min(100_000_000, Number(req.body?.salaryNgn ?? template.suggestedSalaryNgn ?? 0) || 0)
+      );
+      const salaryCurrency = String(req.body?.salaryCurrency || 'NGN').trim().toUpperCase().slice(0, 8);
+      const paydayRule = String(req.body?.paydayRule || '28th of every month').trim().slice(0, 64);
+      const firstMonthRule = req.body?.firstMonthRule === 'next_cycle' ? 'next_cycle' : 'prorate';
+      // Ambassadors/supporters are a separate user type: they must always accept
+      // the agreement and be activated by the Owner before they get any access.
+      const isAmbassador = role === 'ambassador';
+      const initialStatus = isAmbassador
+        ? 'pending'
+        : req.body?.initialStatus === 'pending'
+          ? 'pending'
+          : 'active';
+      const requireTermsApproval = isAmbassador ? true : req.body?.requireTermsApproval !== false;
+      const credentialMode = req.body?.credentialMode === 'temp_password' ? 'temp_password' : 'setup_link';
+      const expiresDays = Math.max(1, Math.min(30, Number(req.body?.expiresDays || STAFF_INVITATION_TTL_DAYS) || STAFF_INVITATION_TTL_DAYS));
+
+      const staffRes = await fd53ListRows('staff_members', undefined, 500);
+      const duplicateStaff = staffRes.items.find(
+        (s) => String(s.email || '').trim().toLowerCase() === email
+      );
+      if (duplicateStaff) {
+        return res.status(409).json({ ok: false, error: { code: 'duplicate_staff', message: 'A staff account with this email already exists.' } });
+      }
+
+      const invitationId = `inv_${crypto.randomUUID()}`;
+      const staffId = `stf_${crypto.randomUUID()}`;
+      const rawToken = crypto.randomBytes(24).toString('hex');
+      const tokenHash = hashStaffInviteToken(rawToken);
+      const oneTimeTempPassword =
+        credentialMode === 'temp_password'
+          ? `Nyv#${crypto.randomBytes(9).toString('base64url')}`
+          : null;
+      const now = new Date().toISOString();
+      const expiresDate = new Date(Date.now() + expiresDays * 86400 * 1000);
+
+      const staffInsert = await fd53InsertRow('staff_members', {
+        staffid: staffId,
+        userid: '',
+        email,
+        username: name,
+        role,
+        permissionsjson: requestedPerms,
+        status: initialStatus === 'pending' ? 'pending' : 'active',
+        passwordhash: hashStaffPassword(oneTimeTempPassword || crypto.randomBytes(18).toString('hex')),
+        invitedby: req.user!.id,
+        createdat: now,
+        updatedat: now,
+      });
+      if (!staffInsert.ok) {
+        const formatted = formatFd53Failure(staffInsert, 'creating invited staff member');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+
+      const invitationInsert = await fd53InsertRow('staff_invitations', {
+        invitationid: invitationId,
+        email,
+        name,
+        role,
+        permissionsjson: requestedPerms,
+        teamconditions: teamConditions,
+        jobdescription: jobDescription,
+        workdutiesjson: workDuties,
+        workschedule: workSchedule,
+        salaryngn: salaryNgn,
+        salarycurrency: salaryCurrency,
+        paydayrule: paydayRule,
+        firstmonthrule: firstMonthRule,
+        initialstatus: initialStatus,
+        requiretermsapproval: requireTermsApproval,
+        credentialmode: credentialMode,
+        hastemppassword: Boolean(oneTimeTempPassword),
+        tokenhash: tokenHash,
+        ...(oneTimeTempPassword ? { temppasswordhash: hashStaffPassword(oneTimeTempPassword) } : {}),
+        linkedstaffid: staffId,
+        linkeduserid: '',
+        status: 'pending',
+        expiresat: expiresDate.toISOString(),
+        invitedby: req.user!.id,
+        createdat: now,
+        updatedat: now,
+      });
+      if (!invitationInsert.ok) {
+        await fd53DeleteRow('staff_members', String((unwrapFd53Row((staffInsert.data?.data as Fd53RawRow) || {}).id) || '')).catch(() => null);
+        const formatted = formatFd53Failure(invitationInsert, 'creating staff invitation');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+
+      invalidateFd53TableCache('staff_invitations');
+      invalidateFd53TableCache('staff_members');
+      ownerDashboardCache = null;
+
+      const oneTimeSetupLink = `${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;
+
+      if (isEmailServiceConfigured()) {
+        await sendStaffInvitationEmail({
+          recipientEmail: email,
+          recipientName: name,
+          roleLabel: template.label,
+          badgeEmoji: template.badgeEmoji || '🛡️',
+          jobDescription,
+          teamConditions,
+          workSchedule,
+          salaryNgn,
+          salaryCurrency,
+          paydayRule,
+          firstMonthRule,
+          oneTimeSetupLink,
+          expiresAtFormatted: expiresDate.toLocaleString('en-NG'),
+        }).catch(() => null);
+      }
+
+      await writeAuditLog({
+        eventType: 'admin_action',
+        actorUserId: req.user!.id,
+        details: { action: 'staff_invitation_created', invitationId, staffId, email, role, credentialMode, initialStatus, salaryNgn, salaryCurrency },
+      }).catch(() => {});
+
+      return res.status(201).json({
+        ok: true,
+        invitationId,
+        staffId,
+        userId: null,
+        oneTimeSetupLink,
+        oneTimeTempPassword,
+        invitation: sanitizeStaffInvitationRow({
+          id: String((unwrapFd53Row((invitationInsert.data?.data as Fd53RawRow) || {}).id) || ''),
+          _id: String((unwrapFd53Row((invitationInsert.data?.data as Fd53RawRow) || {})._id) || ''),
+          invitationid: invitationId,
+          email,
+          name,
+          role,
+          permissionsjson: requestedPerms,
+          teamconditions: teamConditions,
+          jobdescription: jobDescription,
+          workdutiesjson: workDuties,
+          workschedule: workSchedule,
+          salaryngn: salaryNgn,
+          salarycurrency: salaryCurrency,
+          paydayrule: paydayRule,
+          firstmonthrule: firstMonthRule,
+          initialstatus: initialStatus,
+          requiretermsapproval: requireTermsApproval,
+          credentialmode: credentialMode,
+          hastemppassword: Boolean(oneTimeTempPassword),
+          linkedstaffid: staffId,
+          status: 'pending',
+          expiresat: expiresDate.toISOString(),
+          invitedby: req.user!.id,
+          createdat: now,
+          updatedat: now,
+        }),
+      });
+    } catch (err) {
+      console.error('[POST /api/v1/owner/staff-invitations]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitation_failed', message: err instanceof Error ? err.message : 'Unable to create staff invitation' },
+      });
+    }
+  });
+
+  const staffInvitationResend = async (req: AuthedRequest, res: Response) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const invitationId = decodeURIComponent(String(req.params.invitationId || ''));
+      const invitationsRes = await fd53ListRows('staff_invitations', undefined, 500);
+      const row = invitationsRes.items.find(
+        (r) => String(r.invitationid) === invitationId || String(r.id) === invitationId
+      );
+      if (!row) {
+        return res.status(404).json({ ok: false, error: { code: 'not_found', message: 'Invitation not found.' } });
+      }
+      const rawToken = crypto.randomBytes(24).toString('hex');
+      const expiresDate = new Date(Date.now() + STAFF_INVITATION_TTL_DAYS * 86400 * 1000);
+      const patched = await fd53PatchRow('staff_invitations', String(row.id), {
+        tokenhash: hashStaffInviteToken(rawToken),
+        status: 'pending',
+        acceptedat: '',
+        acceptedchecksjson: [],
+        accepteddevicehint: '',
+        expiresat: expiresDate.toISOString(),
+        updatedat: new Date().toISOString(),
+      });
+      if (!patched.ok) {
+        const formatted = formatFd53Failure(patched, 'resending staff invitation');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+      invalidateFd53TableCache('staff_invitations');
+      ownerDashboardCache = null;
+      const template = getStaffRoleTemplate(String(row.role || 'worker'));
+      const oneTimeSetupLink = `${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;
+      if (isEmailServiceConfigured()) {
+        await sendStaffInvitationEmail({
+          recipientEmail: String(row.email || ''),
+          recipientName: String(row.name || 'Staff Member'),
+          roleLabel: template.label,
+          badgeEmoji: template.badgeEmoji || '🛡️',
+          jobDescription: String(row.jobdescription || ''),
+          teamConditions: String(row.teamconditions || ''),
+          workSchedule: String(row.workschedule || ''),
+          salaryNgn: Number(row.salaryngn || 0),
+          salaryCurrency: String(row.salarycurrency || 'NGN'),
+          paydayRule: String(row.paydayrule || ''),
+          firstMonthRule: String(row.firstmonthrule || 'prorate'),
+          oneTimeSetupLink,
+          expiresAtFormatted: expiresDate.toLocaleString('en-NG'),
+        }).catch(() => null);
+      }
+      return res.json({ ok: true, invitationId, oneTimeSetupLink });
+    } catch (err) {
+      console.error('[POST /api/v1/owner/staff-invitations/:id/resend]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitation_resend_failed', message: err instanceof Error ? err.message : 'Unable to resend invitation' },
+      });
+    }
+  };
+  app.post('/api/v1/owner/staff-invitations/:invitationId/resend', requireAuth, requireStaffPermission('manage_staff'), staffInvitationResend);
+
+  app.post('/api/v1/owner/staff-invitations/:invitationId/review', requireAuth, requireStaffPermission('manage_staff'), async (req: AuthedRequest, res) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const invitationId = decodeURIComponent(String(req.params.invitationId || ''));
+      const action = String(req.body?.action || '').trim().toLowerCase();
+      if (!['approve', 'reject', 'revoke'].includes(action)) {
+        return res.status(400).json({ ok: false, error: { code: 'validation_error', message: 'action must be approve, reject or revoke.' } });
+      }
+      const invitationsRes = await fd53ListRows('staff_invitations', undefined, 500);
+      const row = invitationsRes.items.find(
+        (r) => String(r.invitationid) === invitationId || String(r.id) === invitationId
+      );
+      if (!row) {
+        return res.status(404).json({ ok: false, error: { code: 'not_found', message: 'Invitation not found.' } });
+      }
+      const nextStatus = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revoked';
+      const isApproved = action === 'approve';
+      const now = new Date().toISOString();
+      const invitationPatch: Record<string, unknown> = { status: nextStatus, updatedat: now };
+      if (isApproved) {
+        invitationPatch.activatedat = now;
+        invitationPatch.roleassignedat = now;
+      }
+      const patched = await fd53PatchRow('staff_invitations', String(row.id), invitationPatch);
+      if (!patched.ok) {
+        const formatted = formatFd53Failure(patched, 'reviewing staff invitation');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+      const linkedStaffId = String(row.linkedstaffid || '');
+      if (linkedStaffId) {
+        const staffRes = await fd53ListRows('staff_members', undefined, 500);
+        const staffRow = staffRes.items.find(
+          (s) => String(s.staffid) === linkedStaffId || String(s.id) === linkedStaffId
+        );
+        if (staffRow) {
+          const staffPatch: Record<string, unknown> = {
+            status: isApproved ? 'active' : 'disabled',
+            updatedat: now,
+          };
+          if (isApproved) {
+            // Activation also (re)applies the invited role and its permissions.
+            const invitedRole = normalizeAssignableStaffRole(row.role);
+            const invitedPermissions = parseJsonStringArray(row.permissionsjson);
+            staffPatch.role = invitedRole;
+            staffPatch.permissionsjson = normalizeDelegatablePermissions(
+              invitedPermissions.length > 0 ? invitedPermissions : ROLE_DEFAULT_PERMISSIONS[invitedRole],
+              invitedRole
+            );
+          }
+          await fd53PatchRow('staff_members', String(staffRow.id), staffPatch).catch(() => null);
+        }
+      }
+      invalidateFd53TableCache('staff_invitations');
+      invalidateFd53TableCache('staff_members');
+      ownerDashboardCache = null;
+      await writeAuditLog({
+        eventType: 'admin_action',
+        actorUserId: req.user!.id,
+        details: { action: `staff_invitation_${nextStatus}`, invitationId, linkedStaffId },
+      }).catch(() => {});
+      return res.json({ ok: true, invitationId, status: nextStatus });
+    } catch (err) {
+      console.error('[POST /api/v1/owner/staff-invitations/:id/review]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitation_review_failed', message: err instanceof Error ? err.message : 'Unable to review invitation' },
+      });
+    }
+  });
+
+  app.get('/api/v1/staff/invitations/:invitationId', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const invitationId = decodeURIComponent(String(req.params.invitationId || ''));
+      const invitationsRes = await fd53ListRows('staff_invitations', undefined, 500);
+      const row = invitationsRes.items.find(
+        (r) => String(r.invitationid) === invitationId || String(r.id) === invitationId
+      );
+      if (!row) {
+        return res.status(404).json({ ok: false, error: { code: 'not_found', message: 'This invitation link is no longer valid.' } });
+      }
+      const status = String(row.status || 'pending');
+      if (status === 'revoked' || status === 'rejected') {
+        return res.status(410).json({ ok: false, error: { code: 'invitation_inactive', message: 'This invitation has been revoked.' } });
+      }
+      if (row.expiresat && new Date(String(row.expiresat)).getTime() < Date.now()) {
+        return res.status(410).json({ ok: false, error: { code: 'invitation_expired', message: 'This invitation has expired. Ask the owner to resend it.' } });
+      }
+      return res.json({ ok: true, invitation: sanitizeStaffInvitationRow(row) });
+    } catch (err) {
+      console.error('[GET /api/v1/staff/invitations/:id]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitation_load_failed', message: err instanceof Error ? err.message : 'Unable to load invitation' },
+      });
+    }
+  });
+
+  app.post('/api/v1/staff/invitations/:invitationId/accept', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      await ensureNyvoraTablesOnFd53();
+      const invitationId = decodeURIComponent(String(req.params.invitationId || ''));
+      const token = String(req.body?.token || '').trim();
+      const invitationsRes = await fd53ListRows('staff_invitations', undefined, 500);
+      const row = invitationsRes.items.find(
+        (r) => String(r.invitationid) === invitationId || String(r.id) === invitationId
+      );
+      if (!row) {
+        return res.status(404).json({ ok: false, error: { code: 'not_found', message: 'This invitation link is no longer valid.' } });
+      }
+      const status = String(row.status || 'pending');
+      if (status === 'revoked' || status === 'rejected') {
+        return res.status(410).json({ ok: false, error: { code: 'invitation_inactive', message: 'This invitation has been revoked.' } });
+      }
+      if (row.expiresat && new Date(String(row.expiresat)).getTime() < Date.now()) {
+        return res.status(410).json({ ok: false, error: { code: 'invitation_expired', message: 'This invitation has expired. Ask the owner to resend it.' } });
+      }
+      if (!token || hashStaffInviteToken(token) !== String(row.tokenhash || '')) {
+        return res.status(403).json({ ok: false, error: { code: 'invalid_invite_token', message: 'This invitation link is invalid or has expired.' } });
+      }
+      const acceptedChecks = Array.isArray(req.body?.acceptedChecks)
+        ? req.body.acceptedChecks.map((c: unknown) => String(c || '').trim()).filter(Boolean).slice(0, 32)
+        : [];
+      const deviceHint = String(req.body?.deviceHint || '').trim().slice(0, 120);
+      if (Boolean(row.requiretermsapproval) && acceptedChecks.length === 0) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'agreement_required',
+            message: 'Please read and accept the team agreement before activating this account.',
+          },
+        });
+      }
+      const now = new Date().toISOString();
+      const patched = await fd53PatchRow('staff_invitations', String(row.id), {
+        status: 'accepted',
+        acceptedat: now,
+        acceptedchecksjson: acceptedChecks,
+        accepteddevicehint: deviceHint,
+        linkeduserid: String(row.linkeduserid || req.user!.id),
+        updatedat: now,
+      });
+      if (!patched.ok) {
+        const formatted = formatFd53Failure(patched, 'accepting staff invitation');
+        return res.status(formatted.status).json(formatted.payload);
+      }
+      const linkedStaffId = String(row.linkedstaffid || '');
+      const requiresOwnerApproval =
+        normalizeAssignableStaffRole(row.role) === 'ambassador' ||
+        String(row.initialstatus || 'active') === 'pending';
+      if (linkedStaffId) {
+        const staffRes = await fd53ListRows('staff_members', undefined, 500);
+        const staffRow = staffRes.items.find(
+          (s) => String(s.staffid) === linkedStaffId || String(s.id) === linkedStaffId
+        );
+        if (staffRow) {
+          await fd53PatchRow('staff_members', String(staffRow.id), {
+            userid: String(staffRow.userid || req.user!.id),
+            status: requiresOwnerApproval ? 'pending' : 'active',
+            updatedat: now,
+          }).catch(() => null);
+        }
+      }
+      invalidateFd53TableCache('staff_invitations');
+      invalidateFd53TableCache('staff_members');
+      ownerDashboardCache = null;
+      await writeAuditLog({
+        eventType: 'admin_action',
+        actorUserId: req.user!.id,
+        details: { action: 'staff_invitation_accepted', invitationId, linkedStaffId, requiresOwnerApproval },
+      }).catch(() => {});
+      return res.json({ ok: true, requiresOwnerApproval });
+    } catch (err) {
+      console.error('[POST /api/v1/staff/invitations/:id/accept]', err);
+      return res.status(500).json({
+        ok: false,
+        error: { code: 'staff_invitation_accept_failed', message: err instanceof Error ? err.message : 'Unable to accept invitation' },
       });
     }
   });
@@ -13515,7 +14495,7 @@ async function startServer() {
     return res.json({ ok: true, submissions: mySubmissions });
   });
 
-  // Owner Withdrawals Endpoints (PaymentService + Afriex payout readiness gated)
+  // Owner Withdrawals Endpoints (PaymentService + Paystack Transfers readiness gated)
   app.get('/api/v1/owner/withdrawals', requireAuth, requireOwner, async (req: AuthedRequest, res) => {
     const cfg = await getOrInitPlatformConfig();
     const paymentService = getPaymentService();
@@ -13541,7 +14521,7 @@ async function startServer() {
           code: 'payment_integration_disabled',
           message:
             readiness.readinessIssues[0] ||
-            'Owner payouts are disabled until Afriex keys and server ledger are active.',
+            'Owner payouts are disabled until Paystack keys, transfers and the server ledger are active.',
           readinessIssues: readiness.readinessIssues,
         },
       });
@@ -13627,7 +14607,7 @@ async function startServer() {
         ok: false,
         error: {
           code: 'settlement_required',
-          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from Afriex webhook.',
+          message: 'Withdrawal cannot be marked paid manually without verified provider settlement from a Paystack transfer webhook.',
         },
       });
     }
@@ -13641,26 +14621,38 @@ async function startServer() {
             code: 'payment_integration_disabled',
             message:
               readiness.readinessIssues[0] ||
-              'Real-money payouts are disabled until Afriex keys and server ledger are active.',
+              'Real-money payouts are disabled until Paystack keys, transfers and the server ledger are active.',
             readinessIssues: readiness.readinessIssues,
           },
         });
       }
 
-      // Call Afriex's real transaction/payout API
-      const payoutRes = await callAfriexPayoutApi({
-        withdrawalId: String(existing.withdrawalid || existing.id),
+      const payoutReference = String(existing.reference || existing.withdrawalid || existing.id);
+      if (String(existing.bankcode || '').startsWith('crypto:')) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'unsupported_payout_rail',
+            message: 'Crypto payouts are not supported. Use a Nigerian bank account for Paystack Transfers.',
+          },
+        });
+      }
+
+      // All withdrawals route through Paystack Transfers. Afriex payouts are disabled.
+      const payoutRes = await callPaystackTransferApi({
+        withdrawalId: payoutReference,
         amountNgn: Number(existing.amountngn || 0),
-        destinationAccount: String(existing.destination || existing.accountnumber || ''),
-        bankCode: String(existing.bankcode || 'NG'),
+        destinationAccount: String(existing.accountnumber || existing.destination || ''),
+        bankCode: String(existing.bankcode || ''),
         accountName: String(existing.accountname || 'Owner'),
+        idempotencyKey: payoutReference,
         userId: String(existing.userid || ''),
       });
 
       const nextStatus = payoutRes.processingStatus; // 'processing' or 'failed'
       await paymentService.updateOwnerWithdrawal(existing.id, {
         status: nextStatus,
-        afriexreference: payoutRes.afriexReference || null,
+        reference: payoutRes.reference || payoutReference,
         recipientdetails: String(existing.destination || existing.accountnumber || ''),
         providerresponse: JSON.stringify(payoutRes.providerResponse),
         processingstatus: nextStatus,
@@ -13669,23 +14661,33 @@ async function startServer() {
       });
       ownerDashboardCache = null;
       await writeAuditLog({
-        eventType: 'afriex_withdraw',
+        eventType: 'paystack_withdraw',
         actorUserId: req.user!.id,
         details: {
           withdrawalId: existing.id,
           status: nextStatus,
-          afriexReference: payoutRes.afriexReference,
+          paystackReference: payoutRes.reference || payoutReference,
           success: payoutRes.success,
         },
       });
+      if (payoutRes.errorCode === 'withdrawals_unavailable') {
+        return res.status(503).json({
+          ok: false,
+          withdrawalId: existing.id,
+          error: {
+            code: 'withdrawals_unavailable',
+            message: PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+          },
+        });
+      }
       return res.json({
         ok: true,
         withdrawalId: existing.id,
         status: nextStatus,
         payoutResult: payoutRes,
         message: payoutRes.success
-          ? 'Afriex payout initiated successfully. Status set to processing, awaiting final webhook settlement.'
-          : `Afriex payout API reported failure: ${payoutRes.errorMessage}`,
+          ? 'Paystack transfer initiated successfully. Status set to processing, awaiting final webhook settlement.'
+          : `Paystack Transfer API reported failure: ${payoutRes.errorMessage}`,
       });
     }
 

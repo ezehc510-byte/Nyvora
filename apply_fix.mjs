@@ -299,14 +299,3 @@ patchFile('src/components/NyvoraMobileShell.tsx', 'forgot-password notice', (tex
   if (!text.includes(before)) return text.includes(after) ? null : text;
   return text.replace(before, after);
 });
-
-
-// Apply Ambassador role + card video support patch.
-const { execSync } = await import('child_process');
-try {
-  execSync('cat ambassador_video.patch.part* > ambassador_video.patch', { stdio: 'inherit', shell: true });
-  execSync('git apply ambassador_video.patch', { stdio: 'inherit' });
-  console.log('Applied ambassador + card video patch.');
-} catch (e) {
-  console.log('Ambassador patch apply skipped/failed:', e && e.message);
-}

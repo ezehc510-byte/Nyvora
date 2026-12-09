@@ -33,7 +33,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadString } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../../firebase-config.json';
 import { OWNER_BOOTSTRAP_EMAIL } from './backendConfig';
 import {
   auth,
@@ -135,6 +135,7 @@ export class FirebaseApiError extends Error {
 const ROLE_DEFAULT_PERMS: Record<StaffRole, StaffPermission[]> = {
   worker: STAFF_ROLE_TEMPLATES.worker.defaultPermissions,
   support: STAFF_ROLE_TEMPLATES.support.defaultPermissions,
+  ambassador: STAFF_ROLE_TEMPLATES.ambassador.defaultPermissions,
   moderator: STAFF_ROLE_TEMPLATES.moderator.defaultPermissions,
   payments_assistant: STAFF_ROLE_TEMPLATES.payments_assistant.defaultPermissions,
   game_manager: STAFF_ROLE_TEMPLATES.game_manager.defaultPermissions,
@@ -720,6 +721,9 @@ function buildPrizeSpecAndImagesFromBody(
       source: img.source ?? 'upload',
       ...(img.caption ? { caption: String(img.caption).slice(0, 160) } : {}),
       isPrimary: Boolean(img.isPrimary ?? idx === 0),
+      ...(img.mediaType ? { mediaType: img.mediaType } : {}),
+      ...(img.mimeType ? { mimeType: String(img.mimeType).slice(0, 120) } : {}),
+      ...(img.posterUrl ? { posterUrl: String(img.posterUrl).slice(0, 1000) } : {}),
     }));
 
   const fallbackUrl =
@@ -842,7 +846,8 @@ function mapCardDocToNyvoraCard(
   currentUserId: string | null,
   currencyCode: string,
   fxBundle: FxRateBundle = getCachedFxBundle(),
-  platformCfg?: DocumentData | null
+  platformCfg?: DocumentData | null,
+  includeOwnerSecrets: boolean = false
 ): NyvoraCard {
   const totalSlots = Math.max(10, Number(data.totalSlots || 100));
   const entryPriceNgn = Math.max(0, Number(data.entryPriceNgn || 0));
@@ -1009,6 +1014,12 @@ function mapCardDocToNyvoraCard(
     visibility: (data.visibility || 'public') as NyvoraCard['visibility'],
     allowedCountries: Array.isArray(data.allowedCountries) ? data.allowedCountries : [],
     inviteCode: data.inviteCode ? String(data.inviteCode) : null,
+    ...(includeOwnerSecrets
+      ? {
+          platformShare: Number(data.platformShare ?? fin.platformShareNgn ?? 0),
+          ownerShare: Number(data.ownerShare ?? fin.ownerShareNgn ?? 0),
+        }
+      : {}),
     status: (data.status === 'active' ? 'open' : data.status || 'open') as NyvoraCard['status'],
     roundNumber: Number(data.roundNumber || 1),
     activeDrawId: `draw_${data.cardId}_r${data.roundNumber || 1}`,
@@ -1330,36 +1341,8 @@ export async function firebaseApiRequest<T>(
     }
   }
 
-  if ((path === '/auth/forgot-password' || path === '/auth/reset-password') && method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
-      throw new FirebaseApiError('Enter a valid email address to reset your password.', 400, 'invalid_email');
-    }
-    try {
-      const actionCodeSettings = {
-        url:
-          typeof window !== 'undefined' && !window.location.origin.includes('localhost')
-            ? window.location.origin
-            : 'https://nyvora.com.ng',
-        handleCodeInApp: true,
-      };
-      await sendPasswordResetEmail(auth, email, actionCodeSettings).catch(async () => {
-        // Fallback without actionCodeSettings if custom domain is still pending in Firebase Console
-        await sendPasswordResetEmail(auth, email);
-      });
-      return {
-        ok: true,
-        email,
-        message: `Password reset email sent to ${email}. Check your inbox and spam folder.`,
-      } as unknown as T;
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/user-not-found') {
-        throw new FirebaseApiError('No account found for that email address.', 404, 'user_not_found');
-      }
-      throw mapFirebaseAuthError(err);
-    }
-  }
+  // Password reset is handled by the Nyvora server in every backend mode.
+  // FD53 issues and validates the token and Nyvora sends the branded email.
 
   if (path === '/auth/logout' && method === 'POST') {
     await signOut(auth).catch(() => {});
@@ -1590,13 +1573,13 @@ export async function firebaseApiRequest<T>(
         settlementMode: 'instant_internal',
       },
       {
-        id: 'afriex',
-        name: 'Afriex Global Rail',
-        subtitle: 'Disabled until server payment backend, live keys, and webhooks are active',
-        supportedCurrencies: ['*'],
-        supportsDeposits: false,
+        id: 'paystack',
+        name: 'Paystack',
+        subtitle: 'Verified Paystack deposits and Paystack Transfers withdrawals',
+        supportedCurrencies: ['NGN'],
+        supportsDeposits: true,
         supportsDirectCheckout: false,
-        supportsWithdrawals: false,
+        supportsWithdrawals: true,
         configured: false,
         settlementMode: 'rail_intent',
       },
@@ -1790,7 +1773,7 @@ export async function firebaseApiRequest<T>(
           .map(async (d) => {
             const cData = d.data();
             const slots = await fetchCardSlotsList(d.id, Number(cData.totalSlots || 100), uid);
-            return mapCardDocToNyvoraCard(cData, slots, uid, activeCur, fxBundle, cfgDoc);
+            return mapCardDocToNyvoraCard(cData, slots, uid, activeCur, fxBundle, cfgDoc, isAdmin);
           })
       );
       cards.sort((a, b) => {
@@ -3893,6 +3876,8 @@ export async function firebaseApiRequest<T>(
       winnerPayoutNgn: fin.winnerPayoutNgn,
       platformShareNgn: fin.platformShareNgn,
       ownerShareNgn: fin.ownerShareNgn || 0,
+      platformShare: fin.platformShareNgn,
+      ownerShare: fin.ownerShareNgn || 0,
       status: 'open',
       roundNumber: 1,
       visibility: ['public', 'private', 'compliance_limited'].includes(String(body.visibility || ''))
@@ -3903,8 +3888,8 @@ export async function firebaseApiRequest<T>(
         : [],
       inviteCode: body.inviteCode ? String(body.inviteCode).trim().slice(0, 64) : null,
       createdBy: ctx.user.id,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
     };
     try {
       await setDoc(doc(db, 'cards', cardId), cardDoc);
@@ -3919,7 +3904,7 @@ export async function firebaseApiRequest<T>(
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `cards/${cardId}`);
     }
-    const card = mapCardDocToNyvoraCard(cardDoc, [], ctx.user.id, ctx.currencyCode);
+    const card = mapCardDocToNyvoraCard(cardDoc, [], ctx.user.id, ctx.currencyCode, getCachedFxBundle(), null, true);
     return { ok: true, card } as unknown as T;
   }
 
@@ -4417,9 +4402,7 @@ export async function firebaseApiRequest<T>(
 
   if (path === '/owner/staff-invitations' && method === 'POST') {
     const ctx = await resolveCurrentUserContext();
-    if (ctx.user.role !== 'owner') {
-      throw new FirebaseApiError('Only the platform owner can invite staff members.', 403, 'owner_only');
-    }
+    requireStaffPermission(ctx, 'manage_staff');
     const email = String(body.email || '').trim().toLowerCase();
     const name = String(body.name || body.fullName || email.split('@')[0] || 'Staff Member').trim().slice(0, 100);
     const role = String(body.role || 'worker') as StaffRole;
@@ -5495,7 +5478,7 @@ export async function firebaseApiRequest<T>(
     const accountNumber = String(body.accountNumber || '').trim().slice(0, 64);
     const country = String(body.country || 'NG').trim().slice(0, 80);
     const currency = String(body.currency || 'NGN').trim().toUpperCase().slice(0, 8);
-    const paymentMethodType = ['bank_transfer', 'mobile_money', 'afriex', 'wire'].includes(String(body.paymentMethodType || ''))
+    const paymentMethodType = ['bank_transfer', 'mobile_money', 'wire'].includes(String(body.paymentMethodType || ''))
       ? String(body.paymentMethodType)
       : 'bank_transfer';
     if (!bankName || !accountName || !accountNumber) {

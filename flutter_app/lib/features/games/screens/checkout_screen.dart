@@ -344,7 +344,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Awaiting settlement from live Afriex API. Complete checkout first, then verify status.',
+              'Awaiting settlement from Paystack. Complete checkout first, then verify status.',
             ),
           ),
         );
@@ -858,9 +858,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                                                 strokeWidth: 2),
                                           )
                                         : Text(
-                                            _pendingIntent!.provider == 'afriex'
-                                                ? 'Verify Status'
-                                                : 'Confirm Payment',
+                                            'Confirm Payment',
                                           ),
                                   ),
                                 ),

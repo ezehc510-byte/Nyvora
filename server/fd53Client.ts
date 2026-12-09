@@ -256,7 +256,7 @@ export async function callFd53<T = Record<string, unknown>>(
         ok: false,
         error: {
           code: 'key_revoked',
-          message: `Stopped using revoked FD53_API_KEY (${masked}). Update FD53_API_KEY in AI Studio Secrets and restart the server.`,
+          message: `Stopped using revoked FD53_API_KEY (${masked}). Update FD53_API_KEY in the server environment secrets and restart the server.`,
         },
       } as Fd53Response<T>['data'],
     };
@@ -462,10 +462,14 @@ export async function callFd53<T = Record<string, unknown>>(
 export async function fd53ListRows(
   table: string,
   bearerToken?: string,
-  maxRows = 600
+  maxRows = 600,
+  filters?: Record<string, string>
 ): Promise<{ ok: boolean; status: number; items: Fd53Row[]; raw: Record<string, unknown> }> {
   const tokenKey = bearerToken ? hashKey(bearerToken).slice(0, 16) : 'anon';
-  const baseCacheKey = `${table}::${tokenKey}`;
+  const filterQuery = filters && Object.keys(filters).length > 0
+    ? `&${new URLSearchParams(filters).toString()}`
+    : '';
+  const baseCacheKey = `${table}::${tokenKey}::${filterQuery}`;
   const cached = tableCache.get(baseCacheKey);
   const now = Date.now();
 
@@ -493,7 +497,7 @@ export async function fd53ListRows(
     const maxPages = Math.max(50, Math.ceil(maxRows / pageSize) + 2);
     while (collected.length < maxRows && pageCount < maxPages) {
       pageCount++;
-      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}`, {
+      const res = await callFd53(`/db/${table}?limit=${pageSize}&offset=${offset}${filterQuery}`, {
         method: 'GET',
         bearerToken,
       });

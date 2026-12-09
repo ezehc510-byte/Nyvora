@@ -172,6 +172,35 @@ export const STAFF_ROLE_TEMPLATES: Record<AssignableStaffRole, StaffRoleTemplate
 5. Ticket Documentation: Summarize resolutions clearly inside the ticket thread so teammates and the Owner have full continuity.`,
   },
 
+  ambassador: {
+    role: 'ambassador',
+    label: 'Ambassador / Supporter',
+    shortLabel: 'Ambassador',
+    badgeEmoji: '🤝',
+    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+    defaultSchedule: 'Flexible · Community campaigns & supporter check-ins',
+    defaultSalaryNgn: 0,
+    suggestedSalaryNgn: 0,
+    defaultJobDescription:
+      'Represents Nyvora in the community, welcomes new players, shares verified campaign information, and reports player feedback to the operations team.',
+    jobDescription:
+      'Represents Nyvora in the community, welcomes new players, shares verified campaign information, and reports player feedback to the operations team.',
+    defaultDuties: [
+      'Welcome new players and explain how cards, reservations and winner payouts work',
+      'Share only Owner-approved announcements and campaign material',
+      'Report player questions, complaints and suspicious activity to Support',
+      'Complete assigned supporter work modules before their deadlines',
+    ],
+    defaultPermissions: ['view_overview', 'manage_modules'],
+    teamConditions: `NYVORA AMBASSADOR / SUPPORTER AGREEMENT & LIMITED-ACCESS CONDITIONS
+1. Limited Supporter Access: As a Nyvora Ambassador/Supporter you receive a restricted supporter account. You can view your own worker overview and complete assigned work modules only. Cards, pricing, draws, player records, wallets, KYC documents and platform settings stay locked unless the Owner explicitly grants another permission.
+2. Honest Representation: Never promise wins, guaranteed odds, refunds or payouts. Only repeat prize details, rules and announcements published by Nyvora.
+3. No Player Accounts Handling: Never request or use another person's password, OTP, bank details or wallet access. Direct every account or payment issue to official Support tickets.
+4. Community Conduct: Treat players, teammates and partners respectfully. No harassment, discrimination, spam, fake accounts or impersonation of Nyvora staff.
+5. Confidentiality: Session credentials stay private, and internal screenshots, task lists or player information never leave the secure Nyvora workspace.
+6. Activation: This Ambassador/Supporter account only becomes active after you accept this agreement and the Owner activates the account and confirms your role.`,
+  },
+
   payments_assistant: {
     role: 'payments_assistant',
     label: 'Payments Assistant',
@@ -289,6 +318,7 @@ export const ASSIGNABLE_STAFF_ROLES: StaffRoleTemplate[] = [
   STAFF_ROLE_TEMPLATES.admin,
   STAFF_ROLE_TEMPLATES.moderator,
   STAFF_ROLE_TEMPLATES.support,
+  STAFF_ROLE_TEMPLATES.ambassador,
   STAFF_ROLE_TEMPLATES.payments_assistant,
   STAFF_ROLE_TEMPLATES.game_manager,
   STAFF_ROLE_TEMPLATES.content_manager,

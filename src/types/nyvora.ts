@@ -1,6 +1,7 @@
 export type StaffRole =
   | 'worker'
   | 'support'
+  | 'ambassador'
   | 'moderator'
   | 'payments_assistant'
   | 'game_manager'
@@ -70,6 +71,22 @@ export interface AnnouncementItem {
 }
 
 export type StaffAccountStatus = 'active' | 'pending' | 'suspended' | 'disabled';
+export type StaffOnboardingStage =
+  | 'invited'
+  | 'agreement_accepted'
+  | 'activated'
+  | 'role_assigned';
+
+export interface StaffOnboardingProgress {
+  stage: StaffOnboardingStage;
+  stageLabel: string;
+  steps: Array<{
+    key: StaffOnboardingStage;
+    label: string;
+    completed: boolean;
+    completedAt: string | null;
+  }>;
+}
 export type StaffVerificationStatus =
   | 'not_submitted'
   | 'verification_pending'
@@ -132,6 +149,8 @@ export interface User {
   conditionsAccepted?: boolean;
   requireTermsApproval?: boolean;
   staffStatus?: StaffAccountStatus;
+  /** Preferred FD53 language code, synced across apps and devices. */
+  language?: string;
   createdAt?: string;
 }
 
@@ -281,6 +300,8 @@ export interface PlatformConfigResponse {
   lexusPrize: LexusPrizeInfo;
   paymentProviders: PaymentProviderDescriptor[];
   paymentsManagedBy?: 'fd53' | 'aistudio';
+  paymentsWithdrawalsEnabled?: boolean;
+  paymentsWithdrawalsMessage?: string | null;
   userCompliance: UserComplianceState | null;
 }
 
@@ -350,6 +371,7 @@ export type PrizeType =
 export type DrawRuleMode = 'auto_when_full' | 'manual_owner';
 export type CardVisibility = 'public' | 'private' | 'compliance_limited';
 export type PrizeImageSource = 'upload' | 'ai_generated' | 'fallback_placeholder';
+export type CardMediaType = 'image' | 'video';
 
 export type CardShowcaseStyle = 'standard' | 'mega_showcase';
 
@@ -359,6 +381,12 @@ export interface PrizeImageItem {
   source?: PrizeImageSource | null;
   caption?: string;
   isPrimary?: boolean;
+  /** Image or video. Absent means image (legacy cards). */
+  mediaType?: CardMediaType | null;
+  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
+  mimeType?: string | null;
+  /** Optional poster image shown before a video is played. */
+  posterUrl?: string | null;
 }
 
 export type OpeningPhase = 'idle' | 'full_scheduled' | 'ai_opening' | 'revealing' | 'revealed';
@@ -456,6 +484,8 @@ export interface NyvoraCard {
   platformDeductionNgn?: number;
   platformDeductionDisplay?: MoneyDisplay;
   financialBreakdown?: CardFinancialBreakdown;
+  /** True only when the API granted this viewer access to owner financial shares. */
+  viewerCanViewFinancials?: boolean;
   totalSlots: number;
   isPaginated?: boolean;
   filledSlots: number;
@@ -477,6 +507,8 @@ export interface NyvoraCard {
   visibility?: CardVisibility;
   allowedCountries?: string[];
   inviteCode?: string | null;
+  platformShare?: number;
+  ownerShare?: number;
   status: 'open' | 'active_round' | 'settled' | 'paused' | 'opening' | 'archived';
   roundNumber: number;
   activeDrawId?: string | null;
@@ -991,6 +1023,9 @@ export interface StaffInvitationItem {
   status: 'pending' | 'accepted' | 'approved' | 'rejected' | 'expired' | 'revoked';
   acceptedAt?: string | null;
   acceptedChecks?: string[];
+  activatedAt?: string | null;
+  roleAssignedAt?: string | null;
+  onboarding?: StaffOnboardingProgress;
   acceptedUserAgent?: string | null;
   acceptedDeviceHint?: string | null;
   inviteLink?: string | null;

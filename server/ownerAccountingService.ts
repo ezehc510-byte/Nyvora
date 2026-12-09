@@ -12,7 +12,7 @@ import { getPaymentService } from './payments/paymentService.ts';
 
 function loadFirebaseConfig(): { projectId?: string } {
   try {
-    const raw = fs.readFileSync(new URL('../firebase-applet-config.json', import.meta.url), 'utf8');
+    const raw = fs.readFileSync(new URL('../firebase-config.json', import.meta.url), 'utf8');
     return JSON.parse(raw) as { projectId?: string };
   } catch {
     return { projectId: process.env.GOOGLE_CLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID };

@@ -23,6 +23,12 @@ export interface PrizeImageItem {
   source?: PrizeImageSource | null;
   caption?: string;
   isPrimary?: boolean;
+  /** Image or video. Absent means image (legacy cards). */
+  mediaType?: 'image' | 'video' | null;
+  /** Stored MIME type, e.g. image/jpeg or video/mp4. */
+  mimeType?: string | null;
+  /** Optional poster image shown before a video is played. */
+  posterUrl?: string | null;
 }
 
 export interface PrizeSpec {
@@ -220,7 +226,7 @@ export function normalizePrizeImages(params: {
       const url = rawItem.trim();
       if (!url || seenUrls.has(url)) return;
       seenUrls.add(url);
-      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0 });
+      list.push({ imageId: null, imageUrl: url, source: 'upload', isPrimary: list.length === 0, mediaType: 'image', mimeType: null, posterUrl: null });
       return;
     }
     if (typeof rawItem === 'object') {
@@ -235,6 +241,9 @@ export function normalizePrizeImages(params: {
         source: (obj.source as PrizeImageSource | null) || 'upload',
         caption: obj.caption ? String(obj.caption).trim() : undefined,
         isPrimary: Boolean(obj.isPrimary),
+        mediaType: (obj.mediaType === 'video' ? 'video' : (obj.mediaType === 'image' ? 'image' : (String(obj.mimeType || '').startsWith('video/') ? 'video' : 'image'))),
+        mimeType: obj.mimeType ? String(obj.mimeType).trim() : null,
+        posterUrl: obj.posterUrl ? String(obj.posterUrl).trim() : null,
       });
     }
   };

@@ -822,6 +822,47 @@ export async function ensureGlobalSchemaOnFd53(): Promise<void> {
       );
       if (staffRes.transient) hadTransientFailure = true;
 
+      const staffInvitationsRes = await ensureTable(
+        existing,
+        'staff_invitations',
+        'Private one-time staff invitation links, payroll terms, and acceptance audit trail on FD53.',
+        'owner',
+        [
+          { name: 'invitationid', type: 'string', required: true },
+          { name: 'email', type: 'string', required: true },
+          { name: 'name', type: 'string', required: true },
+          { name: 'role', type: 'string', required: true },
+          { name: 'permissionsjson', type: 'json' },
+          { name: 'teamconditions', type: 'string' },
+          { name: 'jobdescription', type: 'string' },
+          { name: 'workdutiesjson', type: 'json' },
+          { name: 'workschedule', type: 'string' },
+          { name: 'salaryngn', type: 'number' },
+          { name: 'salarycurrency', type: 'string' },
+          { name: 'paydayrule', type: 'string' },
+          { name: 'firstmonthrule', type: 'string' },
+          { name: 'initialstatus', type: 'string' },
+          { name: 'requiretermsapproval', type: 'boolean' },
+          { name: 'credentialmode', type: 'string' },
+          { name: 'hastemppassword', type: 'boolean' },
+          { name: 'tokenhash', type: 'string', required: true },
+          { name: 'temppasswordhash', type: 'string' },
+          { name: 'linkedstaffid', type: 'string' },
+          { name: 'linkeduserid', type: 'string' },
+          { name: 'status', type: 'string', required: true },
+          { name: 'acceptedat', type: 'datetime' },
+          { name: 'acceptedchecksjson', type: 'json' },
+          { name: 'accepteddevicehint', type: 'string' },
+          { name: 'activatedat', type: 'datetime' },
+          { name: 'roleassignedat', type: 'datetime' },
+          { name: 'expiresat', type: 'datetime', required: true },
+          { name: 'invitedby', type: 'string' },
+          { name: 'createdat', type: 'datetime', required: true },
+          { name: 'updatedat', type: 'datetime', required: true },
+        ]
+      );
+      if (staffInvitationsRes.transient) hadTransientFailure = true;
+
       await seedDefaultOwnerModulesAndGameTypes();
 
       if (!hadTransientFailure) {
@@ -1588,7 +1629,7 @@ export async function runOptionAMigrationIfNeeded(): Promise<MigrationReport | n
         prizeamount: spec.prizePoolNgn,
         totalnumbers: 100,
         status: 'active',
-        createdat: now,
+        createdat: Date.now(),
       });
       if (!cardRes.ok) continue;
       const cardRow = unwrapFd53Row((cardRes.data?.data as Fd53RawRow) || {});
@@ -1638,7 +1679,7 @@ export async function runOptionAMigrationIfNeeded(): Promise<MigrationReport | n
         prizeamount: MEGA_JACKPOT_SPEC.firstPrizeNgn + MEGA_JACKPOT_SPEC.secondPrizeNgn,
         totalnumbers: MEGA_JACKPOT_SPEC.totalNumbers,
         status: 'active',
-        createdat: now,
+        createdat: Date.now(),
       });
       if (megaCardRes.ok) {
         const megaRow = unwrapFd53Row((megaCardRes.data?.data as Fd53RawRow) || {});

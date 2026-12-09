@@ -35,6 +35,7 @@ export type AuditEventType =
   | 'payment_reversed'
   | 'afriex_deposit'
   | 'afriex_withdraw'
+  | 'paystack_withdraw'
   | 'work_module_action'
   | 'game_type_added'
   | 'staff_login'

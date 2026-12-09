@@ -15,6 +15,7 @@ export interface CanonicalAuthUser {
   conditionsAccepted?: boolean;
   requireTermsApproval?: boolean;
   staffStatus?: StaffAccountStatus;
+  language?: string;
   createdAt?: string;
   raw?: Record<string, unknown>;
 }
@@ -314,6 +315,9 @@ export function normalizeAuthUserRecord(raw: unknown): CanonicalAuthUser | null 
     ...(typeof target.conditionsAccepted === 'boolean' ? { conditionsAccepted: target.conditionsAccepted } : {}),
     ...(typeof target.requireTermsApproval === 'boolean' ? { requireTermsApproval: target.requireTermsApproval } : {}),
     ...(staffStatus ? { staffStatus } : {}),
+    ...(typeof target.language === 'string' && target.language.trim()
+      ? { language: target.language.trim() }
+      : {}),
     createdAt: target.createdAt
       ? String(target.createdAt)
       : target.createdat

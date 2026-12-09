@@ -20,7 +20,17 @@ export interface StoredPrizeImage {
 }
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const MAX_VIDEO_UPLOAD_BYTES = 15 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg',
+]);
 const UPLOADS_PRIZES_DIR = path.resolve(process.cwd(), 'uploads', 'prizes');
 const memoryImageCache = new Map<string, StoredPrizeImage>();
 
@@ -31,15 +41,24 @@ function ensureUploadsDir() {
 }
 
 function extForMime(mimeType: string): string {
-  if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') return 'jpg';
-  if (mimeType === 'image/webp') return 'webp';
+  const m = String(mimeType || '').trim().toLowerCase();
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+  if (m === 'image/webp') return 'webp';
+  if (m === 'video/mp4') return 'mp4';
+  if (m === 'video/webm') return 'webm';
+  if (m === 'video/quicktime') return 'mov';
+  if (m === 'video/ogg') return 'ogg';
   return 'png';
 }
 
 function mimeForExt(ext: string): string {
-  const lower = ext.toLowerCase();
+  const lower = String(ext || '').trim().toLowerCase();
   if (lower === 'jpg' || lower === 'jpeg') return 'image/jpeg';
   if (lower === 'webp') return 'image/webp';
+  if (lower === 'mp4') return 'video/mp4';
+  if (lower === 'webm') return 'video/webm';
+  if (lower === 'mov') return 'video/quicktime';
+  if (lower === 'ogg') return 'video/ogg';
   return 'image/png';
 }
 
@@ -314,7 +333,7 @@ export function collectBrokenPrizeImageIds(rows: Array<Record<string, unknown>>)
     // If memory or disk already has the bytes, it is valid even if DB was compact
     if (memoryImageCache.has(imgId)) continue;
     let hasDiskFile = false;
-    for (const ext of ['png', 'jpg', 'webp']) {
+    for (const ext of ['png', 'jpg', 'webp', 'mp4', 'webm', 'mov', 'ogg']) {
       if (fs.existsSync(path.join(UPLOADS_PRIZES_DIR, `${imgId}.${ext}`))) {
         hasDiskFile = true;
         break;
@@ -404,7 +423,10 @@ async function persistPrizeImageRecord(params: {
   };
 
   const now = new Date().toISOString();
-  const dataUrl = `data:${params.mimeType};base64,${params.buffer.toString('base64')}`;
+  const isVideo = String(params.mimeType || '').toLowerCase().startsWith('video/');
+  // Videos larger than 2.5 MB are stored on disk only (like ad media) to respect FD53 payload limits.
+  const diskOnly = isVideo && params.buffer.length > 2_500_000;
+  const dataUrl = diskOnly ? '' : `data:${params.mimeType};base64,${params.buffer.toString('base64')}`;
   const stored: StoredPrizeImage = {
     imageId: params.imageId,
     cardId: params.cardId,
@@ -422,7 +444,7 @@ async function persistPrizeImageRecord(params: {
   let storedDataUrl = dataUrl;
   let storedPrompt = params.prompt;
 
-  if (dataUrl.length > 120_000) {
+  if (!diskOnly && dataUrl.length > 120_000) {
     const chunks: string[] = [];
     for (let offset = 0; offset < dataUrl.length; offset += CHUNK_SIZE) {
       chunks.push(dataUrl.slice(offset, offset + CHUNK_SIZE));
@@ -501,6 +523,7 @@ export async function uploadManualPrizeImage(params: {
   imageId: string;
   imageUrl: string;
   mimeType: string;
+  mediaType?: 'image' | 'video';
   source: 'upload';
   fallbackPlaceholder: false;
 } | { ok: false; code: string; status?: number; message: string }> {
@@ -510,14 +533,14 @@ export async function uploadManualPrizeImage(params: {
 
   if (params.dataUrl && params.dataUrl.trim()) {
     const trimmed = params.dataUrl.trim();
-    const match = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i);
+    const match = trimmed.match(/^data:((?:image|video)\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/i);
     if (!match) {
       const mimePreview = trimmed.match(/^data:([^;,]+)/i)?.[1] || 'unknown';
       return {
         ok: false,
-        code: 'invalid_image_format',
+        code: 'invalid_media_format',
         status: 400,
-        message: `Unsupported image format (${mimePreview}). Upload must be a valid PNG, JPEG, or WebP image.`,
+        message: `Unsupported media format (${mimePreview}). Upload must be a valid image or video.`,
       };
     }
     mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
@@ -578,12 +601,16 @@ export async function uploadManualPrizeImage(params: {
     };
   }
 
-  if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+  const isVideoMime = String(mimeType || '').toLowerCase().startsWith('video/');
+  const maxBytes = isVideoMime ? MAX_VIDEO_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
+  if (buffer.length === 0 || buffer.length > maxBytes) {
     return {
       ok: false,
-      code: 'image_too_large',
+      code: 'media_too_large',
       status: 413,
-      message: 'Prize image must be non-empty and under 5 MB.',
+      message: isVideoMime
+        ? 'Prize video must be non-empty and under 15 MB.'
+        : 'Prize image must be non-empty and under 5 MB.',
     };
   }
 
@@ -614,6 +641,7 @@ export async function uploadManualPrizeImage(params: {
     imageId,
     imageUrl: `/api/v1/prizes/images/${imageId}`,
     mimeType,
+    mediaType: mimeType.startsWith('video/') ? 'video' : 'image',
     source: 'upload',
     fallbackPlaceholder: false,
   };
@@ -653,7 +681,7 @@ export async function generatePrizeImageFromDetails(params: {
         apiKey,
         httpOptions: {
           headers: {
-            'User-Agent': 'aistudio-build',
+            'User-Agent': 'nyvora-app',
           },
         },
       });
@@ -755,7 +783,7 @@ export async function resolvePrizeImageBytes(imageId: string): Promise<{ buffer:
 
   // Check disk cache
   ensureUploadsDir();
-  for (const ext of ['png', 'jpg', 'webp']) {
+  for (const ext of ['png', 'jpg', 'webp', 'mp4', 'webm', 'mov', 'ogg']) {
     const diskPath = path.join(UPLOADS_PRIZES_DIR, `${safeId}.${ext}`);
     if (fs.existsSync(diskPath)) {
       const buffer = fs.readFileSync(diskPath);
@@ -795,7 +823,7 @@ export async function resolvePrizeImageBytes(imageId: string): Promise<{ buffer:
     }
   }
 
-  const match = rawDataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+  const match = rawDataUrl.match(/^data:((?:image|video)\/[a-z0-9.+-]+);base64,(.+)$/i);
   if (match) {
     const mimeType = match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');

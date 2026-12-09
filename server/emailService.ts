@@ -100,7 +100,7 @@ export async function sendPasswordResetEmail(
 
   const expiresMinutes = Math.max(1, Math.round(params.expiresMinutes ?? 30));
   const link = params.resetLink;
-  const logoUrl = `${NYVORA_SITE_URL}/icons/nyvora-logo-1254.png`;
+  const logoUrl = `${NYVORA_SITE_URL}/icons/nyvora-logo-email.png`;
   const greetName = (params.recipientName || '').trim();
   const greeting = greetName ? `Hi ${escapeHtml(greetName)},` : 'Hello,';
   const subject = 'Reset your Nyvora password';

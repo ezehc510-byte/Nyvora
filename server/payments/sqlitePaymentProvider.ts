@@ -34,9 +34,9 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
-export class AiStudioSqlitePaymentProvider implements PaymentProvider {
+export class SqlitePaymentProvider implements PaymentProvider {
   public readonly backendId = 'aistudio' as const;
-  public readonly label = 'Google AI Studio Server Backend (SQLite Ledger)';
+  public readonly label = 'Nyvora Server Backend (SQLite Ledger)';
 
   private readonly dbPath: string;
   private readonly db: Database.Database;
@@ -168,7 +168,7 @@ export class AiStudioSqlitePaymentProvider implements PaymentProvider {
   public async checkHealth(): Promise<{ ok: boolean; detail: string }> {
     try {
       this.db.prepare('SELECT 1 AS ok').get();
-      return { ok: true, detail: 'Google AI Studio SQLite payment ledger healthy' };
+      return { ok: true, detail: 'Nyvora SQLite payment ledger healthy' };
     } catch (err) {
       return {
         ok: false,

@@ -1,4 +1,8 @@
 import { getActiveFd53Config } from './fd53SystemCheck.ts';
+import {
+  getPaystackPayoutState,
+  PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE,
+} from './paystackPayoutGuard.ts';
 import { getPaymentService, resolvePaymentBackendId, type PaymentBackendId } from './payments/paymentService.ts';
 
 export interface PaymentProviderStatusItem {
@@ -30,6 +34,8 @@ export interface PaymentRailReadinessReport {
   paystackReady: boolean;
   depositsEnabled: boolean;
   withdrawalsEnabled: boolean;
+  withdrawalsBlocked: boolean;
+  withdrawalsMessage: string | null;
   readinessIssues: string[];
   webhooks: {
     afriexUrl: string | null;
@@ -137,23 +143,27 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
 
   const webhookGatePassed = paymentBackendProvider === 'fd53' ? publicWebhookHttpsReady : true;
 
-  const afriexReady = isMockMode
-    ? storageHealthy
-    : Boolean(storageHealthy && afriexApiKeyConfigured && afriexWebhookKeyConfigured && webhookGatePassed);
+  // Afriex is permanently disabled: Paystack handles every deposit and withdrawal.
+  const afriexReady = false;
   const paystackReady = isMockMode
     ? storageHealthy
     : Boolean(storageHealthy && paystackSecretConfigured && paystackWebhookConfigured && webhookGatePassed);
 
-  const depositsEnabled = isMockMode ? storageHealthy : (afriexReady || paystackReady);
-  // Withdrawals temporarily routed through Paystack (Afriex payout disabled)
-  const withdrawalsEnabled = isMockMode ? storageHealthy : paystackReady;
+  // Paystack is the only live deposit and withdrawal rail. Afriex is disabled.
+  // Deposits stay fully enabled; Starter Business payouts are blocked separately.
+  const depositsEnabled = isMockMode ? storageHealthy : paystackReady;
+  const payoutState = getPaystackPayoutState();
+  const withdrawalsBlocked = !isMockMode && payoutState.blocked;
+  const withdrawalsEnabled = (isMockMode ? storageHealthy : paystackReady) && !withdrawalsBlocked;
 
   const readinessIssues: string[] = [];
+  // Deposit-related issues are collected first so deposit availability and its
+  // error messages are never masked by the withdrawal (Transfers) upgrade notice.
   if (paymentBackendProvider === 'fd53') {
     if (!fd53Configured) readinessIssues.push('FD53_API_KEY is not configured');
     else if (!fd53Reachable) readinessIssues.push('FD53 payment backend /health is currently unreachable');
   } else if (!storageHealthy) {
-    readinessIssues.push(`Google AI Studio SQLite payment store unavailable: ${storageDetail}`);
+    readinessIssues.push(`Nyvora payment store unavailable: ${storageDetail}`);
   }
   if (!afriexApiKeyConfigured && !paystackSecretConfigured) {
     readinessIssues.push('AFRIEX_API_KEY / PAYSTACK_SECRET_KEY not configured in server secrets');
@@ -165,6 +175,11 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
     readinessIssues.push(
       'Public unauthenticated HTTPS webhook URL (PUBLIC_WEBHOOK_BASE_URL or production APP_URL) is not active'
     );
+  }
+  // Withdrawal (Transfers) upgrade notice is appended LAST so it never masks
+  // deposit availability or deposit error messages. Deposits do not depend on it.
+  if (withdrawalsBlocked) {
+    readinessIssues.push(PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE);
   }
 
   return {
@@ -184,6 +199,8 @@ export async function evaluatePaymentRailReadiness(): Promise<PaymentRailReadine
     paystackReady,
     depositsEnabled,
     withdrawalsEnabled,
+    withdrawalsBlocked,
+    withdrawalsMessage: withdrawalsBlocked ? PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE : null,
     readinessIssues,
     webhooks: {
       afriexUrl: publicWebhookBaseUrl ? `${publicWebhookBaseUrl}/api/v1/webhooks/afriex` : null,
@@ -198,8 +215,8 @@ export async function buildDynamicPaymentProviders(): Promise<{
   readiness: PaymentRailReadinessReport;
 }> {
   const readiness = await evaluatePaymentRailReadiness();
-  const isAiStudio = readiness.paymentBackendProvider === 'aistudio';
-  const backendLabel = isAiStudio ? 'Google AI Studio Backend' : 'FD53';
+  const isSqliteLedger = readiness.paymentBackendProvider === 'aistudio';
+  const backendLabel = isSqliteLedger ? 'Nyvora Backend' : 'FD53';
   const reasonText =
     readiness.readinessIssues.length > 0
       ? `Temporarily disabled (${readiness.readinessIssues[0]})`
@@ -208,7 +225,7 @@ export async function buildDynamicPaymentProviders(): Promise<{
   const providers: PaymentProviderStatusItem[] = [
     {
       id: 'wallet',
-      name: isAiStudio ? 'Nyvora Wallet' : 'Nyvora Wallet (FD53)',
+      name: isSqliteLedger ? 'Nyvora Wallet' : 'Nyvora Wallet (FD53)',
       subtitle: readiness.storageHealthy
         ? `Settled NGN balance managed securely via ${backendLabel}`
         : `Requires active ${backendLabel} ledger for wallet settlement`,
@@ -220,35 +237,22 @@ export async function buildDynamicPaymentProviders(): Promise<{
       settlementMode: 'instant_internal',
     },
     {
-      id: 'afriex',
-      name: isAiStudio ? 'Afriex Global Rail' : 'Afriex Global Rail (FD53)',
-      subtitle: readiness.depositsEnabled
-        ? `Live deposits & withdrawals via ${backendLabel} + signed verification`
-        : reasonText,
-      supportedCurrencies: ['*'],
-      supportsDeposits: readiness.depositsEnabled,
-      supportsDirectCheckout: false,
-      supportsWithdrawals: false,
-      configured: readiness.depositsEnabled,
-      settlementMode: 'rail_intent',
-    },
-  ];
-
-  if (readiness.paystackSecretConfigured || readiness.paystackReady) {
-    providers.push({
       id: 'paystack',
-      name: isAiStudio ? 'Paystack Checkout' : 'Paystack Checkout (FD53)',
+      name: isSqliteLedger ? 'Paystack' : 'Paystack (FD53)',
       subtitle: readiness.paystackReady
-        ? 'Verified card & bank transfer deposits via Paystack'
-        : reasonText,
-      supportedCurrencies: ['NGN', 'USD', 'GHS', 'ZAR', 'KES'],
+        ? 'Verified Paystack deposits and Paystack Transfers withdrawals'
+        : readiness.withdrawalsBlocked
+          ? PAYSTACK_WITHDRAWALS_UPGRADE_MESSAGE
+          : reasonText,
+      supportedCurrencies: ['NGN'],
       supportsDeposits: readiness.paystackReady,
       supportsDirectCheckout: false,
       supportsWithdrawals: readiness.withdrawalsEnabled,
       configured: readiness.paystackReady,
       settlementMode: 'rail_intent',
-    });
-  }
+    },
+  ];
 
+  // Afriex is disabled: it is deliberately not advertised to users.
   return { providers, readiness };
 }

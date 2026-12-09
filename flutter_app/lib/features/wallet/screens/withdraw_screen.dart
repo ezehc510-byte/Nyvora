@@ -16,7 +16,7 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountCtrl = TextEditingController();
   final _destinationCtrl = TextEditingController();
-  String _method = 'afriex';
+  String _method = 'paystack';
   String? _idempotencyKey;
   PaymentIntentModel? _pendingIntent;
   bool _loading = false;
@@ -96,7 +96,7 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Payout still processing on live Afriex API. Check status again shortly.',
+                'Payout still processing on Paystack Transfers. Check status again shortly.',
               ),
             ),
           );
@@ -142,9 +142,7 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
         const <PaymentProviderModel>[];
     final selectedMethod = providers.any((p) => p.id == _method)
         ? _method
-        : (providers.any((p) => p.id == 'afriex')
-            ? 'afriex'
-            : (providers.isNotEmpty ? providers.first.id : 'afriex'));
+        : (providers.isNotEmpty ? providers.first.id : 'paystack');
 
     return Scaffold(
       appBar: AppBar(title: Text('Withdraw ($currency)')),
@@ -197,12 +195,10 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
                         .toList()
                     : const [
                         DropdownMenuItem(
-                            value: 'afriex', child: Text('Afriex Global FX')),
-                        DropdownMenuItem(
                             value: 'paystack', child: Text('Paystack')),
                       ],
                 onChanged: (v) => setState(() {
-                  _method = v ?? 'afriex';
+                  _method = v ?? 'paystack';
                   _idempotencyKey = null;
                   _pendingIntent = null;
                 }),
@@ -303,9 +299,7 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
                                           strokeWidth: 2),
                                     )
                                   : Text(
-                                      _pendingIntent!.provider == 'afriex'
-                                          ? 'Verify Payout Status'
-                                          : 'Confirm Payout',
+                                      'Confirm Payout',
                                     ),
                             ),
                           ),

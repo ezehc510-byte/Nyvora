@@ -124,7 +124,7 @@ export const WorkerPortalPanel: React.FC<WorkerPortalPanelProps> = ({
   const [accountNumber, setAccountNumber] = useState('');
   const [payoutCountry, setPayoutCountry] = useState('NG');
   const [payoutCurrency, setPayoutCurrency] = useState('NGN');
-  const [paymentMethodType, setPaymentMethodType] = useState<'bank_transfer' | 'mobile_money' | 'afriex' | 'wire' | 'crypto'>('bank_transfer');
+  const [paymentMethodType, setPaymentMethodType] = useState<'bank_transfer' | 'mobile_money' | 'wire' | 'crypto'>('bank_transfer');
   const [submittingPayout, setSubmittingPayout] = useState(false);
 
   const notify = useCallback(
@@ -155,7 +155,12 @@ export const WorkerPortalPanel: React.FC<WorkerPortalPanelProps> = ({
         setAccountNumber(res.payoutAccount.accountNumber || '');
         setPayoutCountry(res.payoutAccount.country || 'NG');
         setPayoutCurrency(res.payoutAccount.currency || 'NGN');
-        setPaymentMethodType(res.payoutAccount.paymentMethodType || 'bank_transfer');
+        const payoutMethod = res.payoutAccount.paymentMethodType;
+        setPaymentMethodType(
+          payoutMethod === 'mobile_money' || payoutMethod === 'wire' || payoutMethod === 'crypto'
+            ? payoutMethod
+            : 'bank_transfer'
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Worker Portal.');
@@ -956,7 +961,7 @@ export const WorkerPortalPanel: React.FC<WorkerPortalPanelProps> = ({
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   required
-                  placeholder="e.g. GTBank / Access Bank / Afriex"
+                  placeholder="e.g. GTBank / Access Bank"
                   className="w-full rounded-xl bg-slate-950 border border-white/15 px-3 py-2 text-xs text-white"
                 />
               </div>
@@ -990,7 +995,6 @@ export const WorkerPortalPanel: React.FC<WorkerPortalPanelProps> = ({
                 >
                   <option value="bank_transfer">Bank Transfer</option>
                   <option value="mobile_money">Mobile Money</option>
-                  <option value="afriex">Afriex Payout</option>
                   <option value="wire">International Wire</option>
                 </select>
               </div>
