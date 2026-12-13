@@ -1231,7 +1231,7 @@ export async function firebaseApiRequest<T>(
       }
       const emailActionSettings = {
         url:
-          typeof window !== 'undefined' && !window.location.origin.includes('localhost')
+          typeof window !== 'undefined' && !(window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1') || window.location.origin.includes('[::1]') || window.location.origin.includes('.fly.dev'))
             ? window.location.origin
             : 'https://nyvora.com.ng',
         handleCodeInApp: true,
@@ -2639,7 +2639,7 @@ export async function firebaseApiRequest<T>(
     const origin = (
       typeof window !== 'undefined' &&
       window.location.origin &&
-      !window.location.origin.includes('localhost')
+      !(window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1') || window.location.origin.includes('[::1]') || window.location.origin.includes('.fly.dev'))
         ? window.location.origin
         : 'https://nyvora.com.ng'
     )
@@ -4583,7 +4583,7 @@ export async function firebaseApiRequest<T>(
     }
 
     const origin =
-      typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('localhost')
+      typeof window !== 'undefined' && window.location.origin && !(window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1') || window.location.origin.includes('[::1]') || window.location.origin.includes('.fly.dev'))
         ? window.location.origin
         : 'https://nyvora.com.ng';
     const oneTimeSetupLink = `${origin}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;
@@ -4644,7 +4644,7 @@ export async function firebaseApiRequest<T>(
       await appendAuditLog(ctx.user.id, 'staff_invitation_resent', { invitationId });
 
       const origin =
-        typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('localhost')
+        typeof window !== 'undefined' && window.location.origin && !(window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1') || window.location.origin.includes('[::1]') || window.location.origin.includes('.fly.dev'))
           ? window.location.origin
           : 'https://nyvora.com.ng';
       const oneTimeSetupLink = `${origin}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;

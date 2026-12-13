@@ -5016,6 +5016,7 @@ async function startServer() {
           warning: 'Gmail SMTP credentials (SMTP_PASS or GMAIL_APP_PASSWORD) are not set in environment variables. Email invitation was stored in Firestore and generated a secure setup link, but real email was not sent.',
         });
       }
+      payload.oneTimeSetupLink = forcePublicInviteLink(String(payload.oneTimeSetupLink));
       const result = await sendStaffInvitationEmail(payload);
       if (result.ok) {
         return res.json({ ok: true, messageId: result.messageId, configured: true });
@@ -9849,14 +9850,9 @@ async function startServer() {
       };
     });
 
-    const host = String(req.headers.host || '').toLowerCase();
-    const isLocal = host.includes('localhost') || host.includes('127.0.0.1');
-    const domainBase = (
-      process.env.APP_URL ||
-      (isLocal ? `${req.protocol || 'http'}://${host}` : 'https://nyvora.com.ng')
-    )
-      .trim()
-      .replace(/\/+$/, '');
+    // Never build a share link from the internal Host header (loopback
+    // behind FD53/Fly). Referral links always use the public domain.
+    const domainBase = resolvePublicOrigin(req);
     const referralLink = `${domainBase}/invite/${encodeURIComponent(myCode)}`;
 
     return res.json({
@@ -13141,12 +13137,36 @@ async function startServer() {
     };
   }
 
-  function resolvePublicOrigin(req: Request): string {
-    const configured = String(process.env.APP_PUBLIC_URL || process.env.PUBLIC_APP_URL || '').trim();
-    if (configured) return configured.replace(/\/$/, '');
-    const host = String(req.get('host') || '');
-    if (host && !host.includes('localhost') && !host.startsWith('127.0.0.1')) return `https://${host}`;
-    return `${req.protocol}://${host || 'localhost:3000'}`;
+  // Worker/staff invite links must use the public site, never the internal
+  // request host. Behind FD53/Fly the Host header is the loopback address
+  // (127.0.0.1:<port>), so building the link from it sent users a link that
+  // pointed at their own phone/computer. Always use the public domain.
+  const NYVORA_PUBLIC_ORIGIN = 'https://nyvora.com.ng';
+  function resolvePublicOrigin(_req?: Request): string {
+    const configured = String(
+      process.env.APP_PUBLIC_URL || process.env.PUBLIC_APP_URL || process.env.APP_URL || process.env.NYVORA_BASE_URL || process.env.APP_BASE_URL || ''
+    ).trim();
+    if (configured) {
+      try {
+        const u = new URL(configured.startsWith('http') ? configured : `https://${configured}`);
+        const h = u.hostname.toLowerCase();
+        const isLocalOrInternal =
+          h.includes('localhost') || h === '127.0.0.1' || h === '::1' || h.endsWith('.local') ||
+          h.endsWith('.fly.dev') || h.endsWith('.internal');
+        if (!isLocalOrInternal && u.protocol === 'https:') return u.origin;
+      } catch { /* fall through to the public domain */ }
+    }
+    return NYVORA_PUBLIC_ORIGIN;
+  }
+  function forcePublicInviteLink(link: string): string {
+    try {
+      const u = new URL(link);
+      u.protocol = 'https:';
+      u.host = 'nyvora.com.ng';
+      return u.toString();
+    } catch {
+      return link;
+    }
   }
 
   app.get('/api/v1/owner/staff-invitations', requireAuth, requireStaffPermission('manage_staff'), async (_req, res) => {
@@ -13322,7 +13342,7 @@ async function startServer() {
       invalidateFd53TableCache('staff_members');
       ownerDashboardCache = null;
 
-      const oneTimeSetupLink = `${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;
+      const oneTimeSetupLink = forcePublicInviteLink(`${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`);
 
       if (isEmailServiceConfigured()) {
         await sendStaffInvitationEmail({
@@ -13421,7 +13441,7 @@ async function startServer() {
       invalidateFd53TableCache('staff_invitations');
       ownerDashboardCache = null;
       const template = getStaffRoleTemplate(String(row.role || 'worker'));
-      const oneTimeSetupLink = `${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`;
+      const oneTimeSetupLink = forcePublicInviteLink(`${resolvePublicOrigin(req)}/?staffInvite=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(rawToken)}`);
       if (isEmailServiceConfigured()) {
         await sendStaffInvitationEmail({
           recipientEmail: String(row.email || ''),

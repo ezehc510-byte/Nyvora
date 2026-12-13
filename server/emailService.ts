@@ -37,6 +37,18 @@ function getTransporter() {
   });
 }
 
+
+function forcePublicInviteLink(link: string): string {
+  try {
+    const u = new URL(link);
+    u.protocol = 'https:';
+    u.host = 'nyvora.com.ng';
+    return u.toString();
+  } catch {
+    return link;
+  }
+}
+
 export function isEmailServiceConfigured(): boolean {
   const pass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '';
   return Boolean(pass.trim());
@@ -298,7 +310,7 @@ export async function sendStaffInvitationEmail(params: StaffInvitationEmailParam
               ` : ''}
 
               <div style="margin-top: 32px; text-align: center;">
-                <a href="${params.oneTimeSetupLink}" target="_blank" style="display: inline-block; padding: 14px 28px; background-color: #F59E0B; color: #090B10; font-size: 14px; font-weight: 800; text-decoration: none; border-radius: 12px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.3);">
+                <a href="${forcePublicInviteLink(params.oneTimeSetupLink)}" target="_blank" style="display: inline-block; padding: 14px 28px; background-color: #F59E0B; color: #090B10; font-size: 14px; font-weight: 800; text-decoration: none; border-radius: 12px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.3);">
                   Accept Invitation & Setup Account
                 </a>
                 <p style="font-size: 11px; color: #64748B; margin-top: 12px;">
