@@ -982,6 +982,7 @@ interface AuthedRequest extends Request {
     role: UserRole;
     permissions: StaffPermission[];
     staffDisabled?: boolean;
+    staffStatus?: 'active' | 'pending' | 'suspended' | 'disabled' | null;
     avatarEmoji: string;
     activeProfileId?: string;
     raw: Record<string, unknown>;
@@ -1247,6 +1248,7 @@ async function resolveOptionalUser(req: Request): Promise<{
           role: authState.role,
           permissions: authState.permissions,
           staffDisabled: authState.staffDisabled,
+          staffStatus: authState.staffStatus,
           avatarEmoji: '✨',
           activeProfileId,
           raw: uRow || { id: userId, email, name: username, role: authState.role },
@@ -1272,12 +1274,14 @@ async function resolveOptionalUser(req: Request): Promise<{
       let role: UserRole = isConfiguredOwnerEmail(fbUser.email) ? 'owner' : 'player';
       let permissions: StaffPermission[] = role === 'owner' ? [...ALL_STAFF_PERMISSIONS] : [];
       let staffDisabled = false;
+      let staffStatus = null as AuthedRequest['user'] extends { staffStatus?: infer S } ? S : null;
       try {
         const authState = await resolveAuthoritativeUserState(dbUserId, fbUser.email);
         if (authState.banned) return { user: null };
         role = authState.role;
         permissions = authState.permissions;
         staffDisabled = authState.staffDisabled;
+        staffStatus = authState.staffStatus;
       } catch {
         // Fallback cleanly to Firebase identity + owner bootstrap email check
       }
@@ -1292,6 +1296,7 @@ async function resolveOptionalUser(req: Request): Promise<{
           role,
           permissions,
           staffDisabled,
+          staffStatus,
           avatarEmoji: role === 'owner' ? '👑' : '✨',
           activeProfileId,
           raw: { id: dbUserId, authId: fbUser.uid, email: fbUser.email, name: fbUser.name, role },
@@ -1328,6 +1333,7 @@ async function resolveOptionalUser(req: Request): Promise<{
         role: authState.role,
         permissions: authState.permissions,
         staffDisabled: authState.staffDisabled,
+        staffStatus: authState.staffStatus,
         activeProfileId,
         raw: parsed.user.raw || (parsed.user as unknown as Record<string, unknown>),
       },
@@ -1990,6 +1996,7 @@ async function startServer() {
           role: authState.role,
           permissions: authState.permissions,
           staffDisabled: authState.staffDisabled,
+          staffStatus: authState.staffStatus,
           avatarEmoji: activeProfile?.avatarEmoji || '✨',
           activeProfileId,
           raw: uRow || { id: userId, email, name: username, role: authState.role },
@@ -2015,6 +2022,7 @@ async function startServer() {
         let role: UserRole = isConfiguredOwnerEmail(fbUser.email) ? 'owner' : 'player';
         let permissions: StaffPermission[] = role === 'owner' ? [...ALL_STAFF_PERMISSIONS] : [];
         let staffDisabled = false;
+        let staffStatus = null as AuthedRequest['user'] extends { staffStatus?: infer S } ? S : null;
         try {
           const authState = await resolveAuthoritativeUserState(dbUserId, fbUser.email);
           if (authState.banned) {
@@ -2029,6 +2037,7 @@ async function startServer() {
           role = authState.role;
           permissions = authState.permissions;
           staffDisabled = authState.staffDisabled;
+          staffStatus = authState.staffStatus;
         } catch {
           // Non-fatal fallback when FD53 role lookup is temporarily offline
         }
@@ -2042,6 +2051,7 @@ async function startServer() {
           role,
           permissions,
           staffDisabled,
+          staffStatus,
           avatarEmoji: role === 'owner' ? '👑' : '✨',
           activeProfileId,
           raw: { id: dbUserId, authId: fbUser.uid, email: fbUser.email, name: fbUser.name, role },
@@ -2101,6 +2111,7 @@ async function startServer() {
         role: authState.role,
         permissions: authState.permissions,
         staffDisabled: authState.staffDisabled,
+        staffStatus: authState.staffStatus,
         activeProfileId,
         raw: rawUser,
       };
@@ -5386,6 +5397,7 @@ async function startServer() {
       email: profile.email.trim(),
       role,
       permissions: authState.permissions,
+      staffStatus: authState.staffStatus,
       phone: userRow!.phone ? String(userRow!.phone) : null,
       avatarEmoji: activeProfile.avatarEmoji || '✨',
       pushEnabled: true,
@@ -5553,6 +5565,7 @@ async function startServer() {
         id: dbUserId,
         authId: parsed.user.authId,
         role: authState.role,
+        staffStatus: authState.staffStatus,
         language: requestedLanguage,
         activeProfileId: activeProfile.profileId,
       };
@@ -5647,6 +5660,7 @@ async function startServer() {
         authId: parsed.user.authId,
         role: authState.role,
         permissions: authState.permissions,
+        staffStatus: authState.staffStatus,
         language,
         activeProfileId: activeProfile.profileId,
       };
@@ -5752,7 +5766,8 @@ async function startServer() {
         }).catch(() => {});
       }
 
-      const staffRole = normalizeAssignableStaffRole(staffRow.role);
+      const staffStatus = normalizeStaffStatus(staffRow.status);
+      const staffRole = staffStatus === 'active' ? normalizeAssignableStaffRole(staffRow.role) : ('player' as const);
       const permissions = parseStaffPermissionsFromRow(staffRow);
       const profiles = await listUserProfilesOnFd53({
         id: dbUserId,
@@ -5783,6 +5798,7 @@ async function startServer() {
         email: staffEmail,
         role: staffRole,
         permissions,
+        staffStatus,
         avatarEmoji: activeProfile.avatarEmoji || '🛡️',
         pushEnabled: true,
         activeProfileId: activeProfile.profileId,
@@ -5888,6 +5904,7 @@ async function startServer() {
           email,
           role,
           permissions: authState.permissions,
+          staffStatus: authState.staffStatus,
           phone: uRow?.phone ? String(uRow.phone) : null,
           avatarEmoji: activeProfile.avatarEmoji || '✨',
           pushEnabled: true,
@@ -13617,9 +13634,11 @@ async function startServer() {
         return res.status(formatted.status).json(formatted.payload);
       }
       const linkedStaffId = String(row.linkedstaffid || '');
+      const isAlreadyApproved = String(row.status || '').trim().toLowerCase() === 'approved';
       const requiresOwnerApproval =
-        normalizeAssignableStaffRole(row.role) === 'ambassador' ||
-        String(row.initialstatus || 'active') === 'pending';
+        !isAlreadyApproved &&
+        (normalizeAssignableStaffRole(row.role) === 'ambassador' ||
+        String(row.initialstatus || 'active') === 'pending');
       if (linkedStaffId) {
         const staffRes = await fd53ListRows('staff_members', undefined, 500);
         const staffRow = staffRes.items.find(

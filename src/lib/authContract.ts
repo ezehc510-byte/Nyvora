@@ -280,7 +280,9 @@ export function normalizeAuthUserRecord(raw: unknown): CanonicalAuthUser | null 
                   ? 'content_manager'
                   : rawRole === 'worker'
                     ? 'worker'
-                    : 'player';
+                    : rawRole === 'ambassador'
+                      ? 'ambassador'
+                      : 'player';
 
   const permissions = Array.isArray(target.permissions)
     ? (target.permissions.map(String) as StaffPermission[])

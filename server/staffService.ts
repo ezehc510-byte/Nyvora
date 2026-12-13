@@ -171,7 +171,8 @@ export function normalizeAssignableStaffRole(raw: unknown): Exclude<StaffRole, '
 
 export function normalizeStaffStatus(raw: unknown): StaffStatus {
   const s = String(raw || 'active').trim().toLowerCase();
-  return s === 'disabled' ? 'disabled' : 'active';
+  if (s === 'disabled' || s === 'suspended' || s === 'pending' || s === 'active') return s;
+  return 'active';
 }
 
 export function normalizeDelegatablePermissions(
