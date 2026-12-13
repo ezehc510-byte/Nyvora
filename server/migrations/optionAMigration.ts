@@ -79,7 +79,35 @@ async function ensureTable(
   access: 'owner' | 'public',
   fields: Array<{ name: string; type: string; required?: boolean }>
 ): Promise<{ ok: boolean; transient: boolean }> {
-  if (existing.has(name)) return { ok: true, transient: false };
+  if (existing.has(name)) {
+    // A table can already exist with fewer columns than this code expects
+    // (it was created by an older version). FD53 rejects any row write that
+    // names a missing column with `Unknown column "..."`, so add every
+    // expected column that is absent before returning.
+    const existingRes = await callFd53<{
+      data?: { table?: { fields?: Array<{ name: string; type: string; required?: boolean }> } };
+    }>('/db/tables/' + encodeURIComponent(name), { method: 'GET' });
+    const liveFields = existingRes.data?.data?.table?.fields || [];
+    if (!existingRes.ok || liveFields.length === 0) return { ok: true, transient: false };
+    const liveNames = new Set(liveFields.map((f) => String(f.name)));
+    const missing = fields.filter((f) => !liveNames.has(f.name));
+    if (missing.length === 0) return { ok: true, transient: false };
+    const mergedFields = [
+      ...liveFields.map((f) => ({ name: f.name, type: f.type, required: f.required })),
+      ...missing,
+    ];
+    const patchRes = await callFd53('/db/tables/' + encodeURIComponent(name), {
+      method: 'PATCH',
+      body: { fields: mergedFields },
+    });
+    if (patchRes.ok) {
+      console.log(`[FD53 Schema] Added missing column(s) ${missing.map((f) => f.name).join(', ')} to table ${name}`);
+      return { ok: true, transient: false };
+    }
+    const transient = patchRes.status === 429 || patchRes.status >= 500 || patchRes.status === 0;
+    console.warn(`[FD53 Schema] Could not add missing column(s) to table ${name} (status=${patchRes.status})`);
+    return { ok: true, transient };
+  }
   const res = await callFd53('/db/tables', {
     method: 'POST',
     body: { name, description, access, fields },
