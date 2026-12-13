@@ -37,10 +37,10 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import lexusExteriorImg from '../assets/images/lexus_rx350_exterior_1795162776713.jpg';
+import lexusExteriorImg from '../assets/images/lexus-rx350-exterior.jpg';
 import { useLanguage } from '../i18n/LanguageProvider';
 import { LanguagePicker } from './LanguagePicker';
-import lexusInteriorImg from '../assets/images/lexus_rx350_interior_1795162777365.jpg';
+import lexusInteriorImg from '../assets/images/lexus-rx350-interior.jpg';
 import { NyvoraLogo } from './NyvoraLogo';
 import { PaystackBankSelect, type PaystackBankOption } from './PaystackBankSelect';
 import { OwnerDashboard } from './OwnerDashboard';
