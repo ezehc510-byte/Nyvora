@@ -94,7 +94,7 @@ let lastRateLimitLogAtMs = 0;
 
 // Bounded outbound concurrency queue to prevent 25+ parallel FD53 requests triggering 429 burst limits
 const FD53_MAX_CONCURRENT = 6;
-const FD53_DEFAULT_TIMEOUT_MS = 10_000;
+const FD53_DEFAULT_TIMEOUT_MS = 25_000;
 let activeFd53Requests = 0;
 const fd53WaitQueue: Array<() => void> = [];
 

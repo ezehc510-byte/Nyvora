@@ -37,10 +37,10 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import lexusExteriorImg from '../assets/images/lexus-rx350-exterior.jpg';
+import lexusExteriorImg from '../assets/images/lexus_rx350_exterior_1795162776713.jpg';
 import { useLanguage } from '../i18n/LanguageProvider';
 import { LanguagePicker } from './LanguagePicker';
-import lexusInteriorImg from '../assets/images/lexus-rx350-interior.jpg';
+import lexusInteriorImg from '../assets/images/lexus_rx350_interior_1795162777365.jpg';
 import { NyvoraLogo } from './NyvoraLogo';
 import { PaystackBankSelect, type PaystackBankOption } from './PaystackBankSelect';
 import { OwnerDashboard } from './OwnerDashboard';
@@ -1477,7 +1477,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
 
       while (active) {
         // 1. Probe backend / FD53 readiness before touching auth or showing errors
-        const readiness = await checkBackendReadiness(5000);
+        const readiness = await checkBackendReadiness(30000);
         if (!active) return;
 
         if (!readiness.ready) {
@@ -2044,6 +2044,7 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
       >('/auth/login', {
         method: 'POST',
         body: JSON.stringify(payload),
+        timeoutMs: 60000,
       });
       const parsed = parseAuthSuccessPayload(res, {
         requireToken: true,
@@ -2096,11 +2097,18 @@ export const NyvoraMobileShell: React.FC<NyvoraMobileShellProps> = ({
       }
       onScreenChange(nextScreen);
     } catch (err) {
-      const msg = isBackendSleepingError(err)
-        ? 'Nyvora services are starting. Please wait a moment and try again.'
-        : err instanceof Error
-          ? err.message
-          : String(err);
+      const isTimeout =
+        err instanceof ApiRequestError &&
+        (err.status === 504 ||
+          err.code === 'request_timeout' ||
+          err.code === 'fd53_timeout');
+      const msg = isTimeout
+        ? 'Login timed out. Please try again.'
+        : isBackendSleepingError(err)
+          ? 'Nyvora services are starting. Please wait a moment and try again.'
+          : err instanceof Error
+            ? err.message
+            : String(err);
       emitAuthErrorOnce(msg, attemptKey);
     } finally {
       setAuthSubmitting(false);

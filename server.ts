@@ -501,7 +501,7 @@ interface RoundSecretRecord {
 
 const pendingSecretArms = new Map<string, Promise<RoundSecretRecord | null>>();
 const pendingOpenDraws = new Map<string, Promise<string | null>>();
-const emailToDbUserCache = new Map<string, { id: string; name: string }>();
+const emailToDbUserCache = new Map<string, { id: string; name: string; row?: any }>();
 const pendingUserSync = new Map<string, Promise<string>>();
 const inFlightStandardSettlements = new Set<string>();
 
@@ -668,7 +668,7 @@ async function ensureDbUserOnFd53(
           await upsertOwnerRoleOnFd53(String(match.id), emailKey);
         }
         const name = String(match.name || user.username || emailKey.split('@')[0]);
-        emailToDbUserCache.set(emailKey, { id: match.id, name });
+        emailToDbUserCache.set(emailKey, { id: match.id, name, row: match });
         return match.id;
       }
     }
@@ -690,7 +690,7 @@ async function ensureDbUserOnFd53(
           await upsertOwnerRoleOnFd53(String(row.id), emailKey);
         }
         const name = String(row.name || user.username || emailKey.split('@')[0]);
-        emailToDbUserCache.set(emailKey, { id: row.id, name });
+        emailToDbUserCache.set(emailKey, { id: row.id, name, row });
         return row.id;
       }
     }
@@ -4847,7 +4847,7 @@ async function startServer() {
       const healthRes = await callFd53('/health', {
         method: 'GET',
         allowHealthNoKey: true,
-        timeoutMs: 3500,
+        timeoutMs: 15000,
       });
       const fd53Operational = Boolean(healthRes.ok);
       const fd53Sleeping = !fd53Operational && isFd53SleepingError(healthRes);
@@ -4866,7 +4866,7 @@ async function startServer() {
           timestamp: new Date().toISOString(),
         });
       }
-      const tablesRes = await callFd53('/db/tables', { method: 'GET', timeoutMs: 3500 });
+      const tablesRes = await callFd53('/db/tables', { method: 'GET', timeoutMs: 15000 });
       const tablesSleeping = !tablesRes.ok && isFd53SleepingError(tablesRes);
       return res.status(200).json({
         ok: true,
@@ -5612,7 +5612,8 @@ async function startServer() {
       }
 
       const dbUserId = await ensureDbUserOnFd53(parsed.user, parsed.token).catch(() => parsed.user.id);
-      const authState = await resolveAuthoritativeUserState(dbUserId, parsed.user.email);
+      const cachedEntry = emailToDbUserCache.get(parsed.user.email.trim().toLowerCase());
+      const authState = await resolveAuthoritativeUserState(dbUserId, parsed.user.email, cachedEntry?.row);
       if (authState.banned) {
         return res.status(403).json({
           ok: false,
